@@ -34,7 +34,7 @@ pub fn create(proxy: EventLoopProxy<AppEvent>) -> Option<Handle> {
         let ev = if e.id == quit_id {
             AppEvent::Quit
         } else if e.id == open_id {
-            AppEvent::Open(None)
+            AppEvent::Show
         } else {
             return;
         };

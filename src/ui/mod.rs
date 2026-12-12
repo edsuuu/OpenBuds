@@ -3,6 +3,7 @@
 //! is. Coordinates are logical px of the panel.
 
 mod page;
+mod wide;
 mod rows;
 mod widgets;
 
@@ -23,9 +24,12 @@ pub const HEIGHT: f32 = 700.0;
 pub const GAP: f32 = 12.0;
 /// Everything on screen this much bigger than the layout: the main text comes out at 16 px.
 pub const ZOOM: f32 = 1.18;
+/// The window is dragged by anything above this.
+const TITLE_BAR: f32 = 128.0;
 const RADIUS: f32 = 22.0;
-/// Where a slider's track starts and ends.
-const TRACK: (f32, f32) = (30.0, WIDTH - 30.0);
+/// The normal window: the menu on its left side, and all of it.
+const SIDE: f32 = 208.0;
+const WINDOW: (f32, f32) = (940.0, 640.0);
 /// "Connecting…" gives up after this long without an answer.
 const PENDING: Duration = Duration::from_secs(12);
 
@@ -65,11 +69,18 @@ enum Action {
     AutoUpdate,
     CheckUpdate,
     InstallUpdate,
+    Minimize,
+    Close,
+    Quit,
 }
 
 /// What the app itself (not the earbuds) is asked to do.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AppRequest {
+    /// The window's own buttons.
+    Minimize,
+    Close,
+    Quit,
     Install,
     Autostart(bool),
     AutoUpdate(bool),
@@ -120,6 +131,8 @@ pub struct Ui {
     pub app_request: Option<AppRequest>,
     /// The bar is on top (GNOME): the panel hangs from the top of the frame.
     pub tip_on_top: bool,
+    /// Shown as a normal window, with its buttons, instead of coming out of the tray.
+    pub windowed: bool,
     tab: Tab,
     /// Asked to connect (`true`) or disconnect, and when: shown until it happens.
     pending: Option<(bool, Instant)>,
@@ -132,6 +145,10 @@ pub struct Ui {
     scroll_max: f32,
     /// The slider being dragged and its value under the pointer.
     slider: Option<(Level, u8)>,
+    /// Where that slider's track starts and how long it is.
+    track: (f32, f32),
+    /// Width of the page the rows are in: the panel, or the window beside its menu.
+    w: f32,
     /// Clicks on the content only count below this y (what scrolled under the header is hidden).
     clip_top: f32,
     started: Instant,
@@ -153,6 +170,7 @@ impl Ui {
             app: AppView::default(),
             app_request: None,
             tip_on_top: false,
+            windowed: false,
             tab: Tab::Sound,
             pending: None,
             pointer: None,
@@ -162,9 +180,16 @@ impl Ui {
             scroll: 0.0,
             scroll_max: 0.0,
             slider: None,
+            track: (0.0, 1.0),
+            w: WIDTH,
             clip_top: 0.0,
             started: Instant::now(),
         }
+    }
+
+    /// What `draw` needs, in logical px.
+    pub fn size(&self) -> (f32, f32) {
+        if self.windowed { WINDOW } else { (WIDTH, HEIGHT + GAP) }
     }
 
     pub fn update(&mut self, state: DeviceState) {
@@ -242,6 +267,11 @@ impl Ui {
         self.pointer = None;
     }
 
+    /// The pointer is on the header, off any button: there the window is dragged.
+    pub fn on_title_bar(&self) -> bool {
+        self.windowed && self.hovered().is_none() && self.pointer.is_some_and(|(_, y)| y < TITLE_BAR)
+    }
+
     pub fn press(&mut self) -> Vec<Command> {
         self.pressed = self.hovered();
         if let (Some(Action::Slider(level)), Some((x, _))) = (self.pressed, self.pointer) {
@@ -268,7 +298,7 @@ impl Ui {
 
     fn drag_slider(&mut self, x: f32) {
         let Some((level, value)) = &mut self.slider else { return };
-        *value = (((x - TRACK.0) / (TRACK.1 - TRACK.0)).clamp(0.0, 1.0) * 100.0).round() as u8;
+        *value = (((x - self.track.0) / self.track.1).clamp(0.0, 1.0) * 100.0).round() as u8;
         let (level, value) = (*level, *value);
         self.set_level(level, value);
     }
@@ -351,6 +381,9 @@ impl Ui {
             Action::AutoUpdate => self.ask(AppRequest::AutoUpdate(!self.app.auto_update)),
             Action::CheckUpdate => self.ask(AppRequest::Check),
             Action::InstallUpdate => self.ask(AppRequest::InstallUpdate),
+            Action::Minimize => self.ask(AppRequest::Minimize),
+            Action::Close => self.ask(AppRequest::Close),
+            Action::Quit => self.ask(AppRequest::Quit),
         }
     }
 
@@ -385,12 +418,13 @@ impl Ui {
     pub fn draw(&mut self, pm: &mut Pixmap, scale: f32, fonts: &Fonts) {
         pm.fill(Color::TRANSPARENT);
         self.targets.clear();
-        let outline = shapes::rounded_rect(0.0, 0.0, WIDTH, HEIGHT, RADIUS);
+        let (w, h, r) = if self.windowed { (WINDOW.0, WINDOW.1, 10.0) } else { (WIDTH, HEIGHT, RADIUS) };
+        let outline = shapes::rounded_rect(0.0, 0.0, w, h, r);
         let dy = if self.tip_on_top { GAP } else { 0.0 };
         let mut p = Painter { pm, scale, dx: 0.0, dy, alpha: 1.0, fonts };
         p.fill(&outline, Shader::SolidColor(color(theme().panel, 1.0)));
-        self.draw_page(&mut p);
-        p.stroke(&shapes::rounded_rect(0.5, 0.5, WIDTH - 1.0, HEIGHT - 1.0, RADIUS - 0.5), Shader::SolidColor(color(theme().separator.0, theme().separator.1)), 1.0);
+        if self.windowed { self.draw_window(&mut p) } else { self.draw_page(&mut p) }
+        p.stroke(&shapes::rounded_rect(0.5, 0.5, w - 1.0, h - 1.0, r - 0.5), Shader::SolidColor(color(theme().separator.0, theme().separator.1)), 1.0);
         // clips the content at the rounded bottom
         if let Some(mut m) = Mask::new(p.pm.width(), p.pm.height()) {
             m.fill_path(&outline, FillRule::Winding, true, p.transform());
@@ -405,8 +439,8 @@ mod tests {
     use crate::device::{Channel, Reason};
 
     /// Clicks every target of every tab, scrolled through, always from the same state.
-    fn click_everything(state: &DeviceState) -> Vec<Command> {
-        let (fonts, mut pm) = (Fonts::load(), Pixmap::new(WIDTH as u32, HEIGHT as u32).unwrap());
+    fn click_everything(state: &DeviceState, windowed: bool) -> Vec<Command> {
+        let (fonts, mut pm) = (Fonts::load(), Pixmap::new(WINDOW.0 as u32, (HEIGHT + GAP) as u32).unwrap());
         let mut sent = vec![];
         for tab in [Tab::Sound, Tab::Controls, Tab::Settings] {
             for screen in 0..4 {
@@ -414,6 +448,7 @@ mod tests {
                 let mut k = 0;
                 while k < spots.len() {
                     let mut u = Ui::new();
+                    u.windowed = windowed;
                     u.update(state.clone());
                     u.preview(tab);
                     u.draw(&mut pm, 1.0, &fonts);
@@ -434,37 +469,41 @@ mod tests {
 
     #[test]
     fn without_the_channel_only_local_options_are_sent() {
-        let state = DeviceState {
-            address: Some(1),
-            connected: true,
-            channel: Channel::Unavailable(Reason::NoBridge),
-            call_mode: Some(true),
-            ..Default::default()
-        };
-        let sent = click_everything(&state);
-        assert!(!sent.iter().any(|c| matches!(c, Command::Set(..))), "{sent:?}");
-        let mut expected = vec![Command::Disconnect, Command::AutoPause(true)];
-        if cfg!(windows) {
-            expected.push(Command::CallMode(false));
+        for windowed in [false, true] {
+            let state = DeviceState {
+                address: Some(1),
+                connected: true,
+                channel: Channel::Unavailable(Reason::NoBridge),
+                call_mode: Some(true),
+                ..Default::default()
+            };
+            let sent = click_everything(&state, windowed);
+            assert!(!sent.iter().any(|c| matches!(c, Command::Set(..))), "{sent:?}");
+            let mut expected = vec![Command::Disconnect, Command::AutoPause(true)];
+            if cfg!(windows) {
+                expected.push(Command::CallMode(false));
+            }
+            expected.push(Command::Background(Background { on: true, ..Default::default() }));
+            for c in expected {
+                assert!(sent.contains(&c), "{c:?}");
+            }
+            // searching: only the background sounds
+            let sent = click_everything(&DeviceState::default(), windowed);
+            assert!(!sent.is_empty() && sent.iter().all(|c| matches!(c, Command::Background(_))), "{sent:?}");
         }
-        expected.push(Command::Background(Background { on: true, ..Default::default() }));
-        for c in expected {
-            assert!(sent.contains(&c), "{c:?}");
-        }
-        // searching: only the background sounds
-        let sent = click_everything(&DeviceState::default());
-        assert!(!sent.is_empty() && sent.iter().all(|c| matches!(c, Command::Background(_))), "{sent:?}");
     }
 
     #[test]
     fn with_the_channel_every_control_can_be_set() {
-        let mut state = DeviceState { address: Some(1), connected: true, channel: Channel::Open, ..Default::default() };
-        state.controls = Control::ALL.into_iter().map(|c| (c, ON)).collect();
-        state.controls.insert(Control::Mode, NoiseMode::Adaptive.value());
-        state.controls.insert(Control::StemCycle, 0b1110);
-        let sent = click_everything(&state);
-        for c in Control::ALL {
-            assert!(sent.iter().any(|s| matches!(s, Command::Set(x, _) if *x == c)), "{c:?}");
+        for windowed in [false, true] {
+            let mut state = DeviceState { address: Some(1), connected: true, channel: Channel::Open, ..Default::default() };
+            state.controls = Control::ALL.into_iter().map(|c| (c, ON)).collect();
+            state.controls.insert(Control::Mode, NoiseMode::Adaptive.value());
+            state.controls.insert(Control::StemCycle, 0b1110);
+            let sent = click_everything(&state, windowed);
+            for c in Control::ALL {
+                assert!(sent.iter().any(|s| matches!(s, Command::Set(x, _) if *x == c)), "{c:?}");
+            }
         }
     }
 

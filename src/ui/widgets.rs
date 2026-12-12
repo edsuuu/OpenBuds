@@ -1,9 +1,9 @@
 //! Small pieces the pages share: section titles, the on/off switch, the battery bar, the
 //! segmented control and the grouped card.
 
-use tiny_skia::{Color, Shader};
+use tiny_skia::{Color, Shader, Transform};
 
-use super::{Action, Ui, WIDTH};
+use super::{Action, Ui};
 use crate::device::{Cell, NoiseMode, Sound};
 use crate::render::painter::Painter;
 use crate::render::{color, icons, shapes, theme};
@@ -33,14 +33,10 @@ pub(super) fn sound_icon(s: Sound) -> &'static str {
     }
 }
 
-/// The battery as iOS shows it, centered at `cx`: the little battery and its level, the label under.
-pub(super) fn battery(p: &mut Painter, cx: f32, y: f32, label: &str, cell: Option<Cell>, exact: bool) {
+/// The little battery and its level, from `x`, centered on `y`; returns its width.
+pub(super) fn battery_level(p: &mut Painter, x: f32, y: f32, cell: Option<Cell>, exact: bool) -> f32 {
     let th = theme();
-    // the broadcast only says it in steps of 10%
-    let about = if exact { "" } else { "~" };
-    let text = cell.map_or("—".to_string(), |c| format!("{about}{}%", c.level));
-    let w = 25.0 + p.measure(&text, 11.0, true);
-    let x = cx - w / 2.0;
+    let text = level_text(cell, exact);
     p.stroke(&shapes::rounded_rect(x + 0.5, y - 5.5, 19.0, 11.0, 3.5), Shader::SolidColor(color(th.text2, 0.7)), 1.0);
     p.fill(&shapes::rounded_rect(x + 20.6, y - 2.0, 1.6, 4.0, 0.8), Shader::SolidColor(color(th.text2, 0.7)));
     if let Some(c) = cell {
@@ -48,11 +44,23 @@ pub(super) fn battery(p: &mut Painter, cx: f32, y: f32, label: &str, cell: Optio
         let w = (16.0 * c.level.min(100) as f32 / 100.0).max(2.0);
         p.fill(&shapes::rounded_rect(x + 2.0, y - 4.0, w, 8.0, 2.0f32.min(w / 2.0)), Shader::SolidColor(color(full, 1.0)));
         if c.charging {
-            p.fill(&shapes::svg_path(icons::BOLT).transform(tiny_skia::Transform::from_row(0.5, 0.0, 0.0, 0.5, x + 4.0, y - 6.0)).unwrap(), Shader::SolidColor(color(th.text, 1.0)));
+            p.fill_with(&shapes::svg_path(icons::BOLT), Shader::SolidColor(color(th.text, 1.0)), Transform::from_row(0.5, 0.0, 0.0, 0.5, x + 4.0, y - 6.0));
         }
     }
     p.text(x + 25.0, y + 4.6, &text, 11.0, true, color(th.text, 1.0), 0.0);
-    p.text(cx, y + 20.5, label, 9.5, false, color(th.text2, 1.0), 0.5);
+    25.0 + p.measure(&text, 11.0, true)
+}
+
+/// The broadcast only says it in steps of 10%: "~".
+fn level_text(cell: Option<Cell>, exact: bool) -> String {
+    cell.map_or("—".to_string(), |c| format!("{}{}%", if exact { "" } else { "~" }, c.level))
+}
+
+/// `battery_level` centered at `cx`, the label under it.
+pub(super) fn battery(p: &mut Painter, cx: f32, y: f32, label: &str, cell: Option<Cell>, exact: bool) {
+    let w = 25.0 + p.measure(&level_text(cell, exact), 11.0, true);
+    battery_level(p, cx - w / 2.0, y, cell, exact);
+    p.text(cx, y + 20.5, label, 9.5, false, color(theme().text2, 1.0), 0.5);
 }
 
 /// `a` → `b` by `t`.
@@ -131,18 +139,18 @@ impl Ui {
     pub(super) fn group(&mut self, p: &mut Painter, y: f32, rows: &[(f32, Option<Action>)]) {
         let h: f32 = rows.iter().map(|r| r.0).sum();
         let th = theme();
-        p.fill(&shapes::rounded_rect(16.0, y, WIDTH - 32.0, h, 14.0), Shader::SolidColor(color(th.card, 1.0)));
+        p.fill(&shapes::rounded_rect(16.0, y, self.w - 32.0, h, 14.0), Shader::SolidColor(color(th.card, 1.0)));
         let mut ry = y;
         for (k, &(rh, a)) in rows.iter().enumerate() {
             if let Some(a) = a {
-                self.target(p, 16.0, ry, WIDTH - 32.0, rh, a);
+                self.target(p, 16.0, ry, self.w - 32.0, rh, a);
                 let hover = self.glass(a).hover;
                 if hover > 0.01 {
-                    p.fill(&shapes::rounded_rect(19.0, ry + 3.0, WIDTH - 38.0, rh - 6.0, 11.0), Shader::SolidColor(color(th.fill.0, 0.5 * th.fill.1 * hover)));
+                    p.fill(&shapes::rounded_rect(19.0, ry + 3.0, self.w - 38.0, rh - 6.0, 11.0), Shader::SolidColor(color(th.fill.0, 0.5 * th.fill.1 * hover)));
                 }
             }
             if k > 0 {
-                p.fill(&shapes::rounded_rect(30.0, ry - 0.5, WIDTH - 46.0, 0.8, 0.0), Shader::SolidColor(color(th.separator.0, th.separator.1)));
+                p.fill(&shapes::rounded_rect(30.0, ry - 0.5, self.w - 46.0, 0.8, 0.0), Shader::SolidColor(color(th.separator.0, th.separator.1)));
             }
             ry += rh;
         }

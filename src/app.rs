@@ -1,5 +1,6 @@
 //! The tray app: a hidden window that comes out of the taskbar with the genie effect when the
-//! tray icon is clicked, and goes back in when it loses focus.
+//! tray icon is clicked, and goes back in when it loses focus. Started from a shortcut, the same
+//! panel is a normal window instead: in the taskbar, dragged by its header, closed to the tray.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -26,7 +27,7 @@ use crate::{install, update};
 pub enum AppEvent {
     /// The tray icon or its menu: opens the panel, or closes it when open.
     Open(Option<Anchor>),
-    /// Another copy was started: opens the panel.
+    /// The shortcut (another copy was started) or the menu: opens the window.
     Show,
     Quit,
     /// The tray was not there yet: tries again.
@@ -84,6 +85,8 @@ pub struct App {
     closed_at: Instant,
     scale: f32,
     pos: (i32, i32),
+    /// Where the user left the window.
+    window_pos: Option<(i32, i32)>,
     /// x of the tray icon inside the window, physical px.
     tip_x: f32,
     frame: Option<Pixmap>,
@@ -119,6 +122,7 @@ impl App {
             closed_at: Instant::now().checked_sub(Duration::from_secs(1)).unwrap_or_else(Instant::now),
             scale: 1.0,
             pos: (0, 0),
+            window_pos: None,
             tip_x: 0.0,
             frame: None,
             warped: vec![],
@@ -143,6 +147,56 @@ impl App {
         }
     }
 
+    /// As a normal window, or back to it when it is already open.
+    fn open_window(&mut self, el: &ActiveEventLoop) {
+        let Some(window) = self.window.clone() else { return };
+        if self.ui.windowed && matches!(self.phase, Phase::Open) {
+            window.set_minimized(false);
+            window.focus_window();
+            return;
+        }
+        let Some(monitor) = el.primary_monitor().or_else(|| el.available_monitors().next()) else { return };
+        render::set_light(platform::light_theme("AppsUseLightTheme"));
+        (self.ui.windowed, self.ui.tip_on_top) = (true, false);
+        let (w, h) = self.fit(&monitor);
+        let (mp, ms) = (monitor.position(), monitor.size());
+        let center = (mp.x + (ms.width as i32 - w as i32) / 2, mp.y + (ms.height as i32 - h as i32) / 2);
+        self.pos = self.window_pos.unwrap_or(center);
+        self.ui.settle();
+        self.phase = Phase::Open;
+        self.last_step = Instant::now();
+        self.draw(true);
+        self.reveal(&window);
+    }
+
+    /// Scale and drawing buffers for that monitor; returns the size in physical px.
+    fn fit(&mut self, monitor: &MonitorHandle) -> (u32, u32) {
+        // at most ~60 frames per second (one takes up to ~18 ms to draw), but a whole number of
+        // refreshes: 2 per frame on 120 Hz, 3 on 144 Hz
+        let hz = monitor.refresh_rate_millihertz().map_or(60.0, |m| m as f64 / 1000.0);
+        self.period = Duration::from_secs_f64((hz / 61.0).ceil() / hz);
+        // the system scale, but fitting the screen
+        let (width, height) = self.ui.size();
+        let s = (monitor.scale_factor() as f32 * ui::ZOOM).min(monitor.size().height as f32 * 0.85 / height).min(monitor.size().width as f32 * 0.95 / width);
+        let (w, h) = ((width * s).round() as u32, (height * s).round() as u32);
+        self.scale = s;
+        if self.frame.as_ref().is_none_or(|p| (p.width(), p.height()) != (w, h)) {
+            self.frame = Pixmap::new(w, h);
+            self.warped = vec![0; (w * h * 4) as usize];
+        }
+        (w, h)
+    }
+
+    /// Shows the window; only as a normal one it is in the taskbar and lets others over it.
+    fn reveal(&self, window: &Window) {
+        let windowed = self.ui.windowed;
+        window.set_window_level(if windowed { WindowLevel::Normal } else { WindowLevel::AlwaysOnTop });
+        window.set_visible(true);
+        #[cfg(windows)]
+        winit::platform::windows::WindowExtWindows::set_skip_taskbar(window, !windowed);
+        window.focus_window();
+    }
+
     fn open(&mut self, el: &ActiveEventLoop, anchor: Option<Anchor>) {
         let Some(window) = self.window.clone() else { return };
         render::set_light(platform::light_theme("AppsUseLightTheme"));
@@ -156,12 +210,9 @@ impl App {
             .or_else(|| el.available_monitors().next());
         let Some(monitor) = monitor else { return };
         let (mp, ms, sf) = (monitor.position(), monitor.size(), monitor.scale_factor());
-        // at most ~60 frames per second (one takes up to ~18 ms to draw), but a whole number of
-        // refreshes: 2 per frame on 120 Hz, 3 on 144 Hz
-        let hz = monitor.refresh_rate_millihertz().map_or(60.0, |m| m as f64 / 1000.0);
-        self.period = Duration::from_secs_f64((hz / 61.0).ceil() / hz);
-        // the system scale, but fitting the screen height
-        let s = (sf as f32 * ui::ZOOM).min(ms.height as f32 * 0.85 / (ui::HEIGHT + ui::GAP));
+        self.ui.windowed = false;
+        let (w, h) = self.fit(&monitor);
+        let s = self.scale;
         // no click (--open, the menu): where the icon is; failing that, the corner of the system bar
         let anchor = anchor.or_else(|| self.tray.as_ref().and_then(tray::anchor_now));
         let on_top = !cfg!(windows); // GNOME: bar at the top
@@ -174,27 +225,27 @@ impl App {
             // the click on Linux comes from inside the bar: go below it
             a.y = a.y.max(mp.y as f64 + 32.0 * sf);
         }
-        let (w, h) = ((ui::WIDTH * s).round() as u32, ((ui::HEIGHT + ui::GAP) * s).round() as u32);
         let margin = 8.0 * s as f64;
         let x = (a.x - w as f64 / 2.0).clamp(mp.x as f64 + margin, mp.x as f64 + ms.width as f64 - w as f64 - margin);
         let y = if a.on_top { a.y } else { a.y - h as f64 };
         self.pos = (x.round() as i32, y.round() as i32);
         self.tip_x = (a.x - x) as f32;
-        self.scale = s;
         self.ui.tip_on_top = a.on_top;
         self.ui.settle();
-        if self.frame.as_ref().is_none_or(|p| (p.width(), p.height()) != (w, h)) {
-            self.frame = Pixmap::new(w, h);
-            self.warped = vec![0; (w * h * 4) as usize];
-        }
         self.phase = Phase::Opening(Instant::now());
         self.last_step = Instant::now();
         self.draw(true); // first (empty) frame before showing up
-        window.set_visible(true);
-        window.focus_window();
+        self.reveal(&window);
     }
 
     fn close(&mut self) {
+        if self.ui.windowed {
+            self.phase = Phase::Closed;
+            if let Some(w) = &self.window {
+                w.set_visible(false);
+            }
+            return;
+        }
         let p = self.progress();
         if matches!(self.phase, Phase::Opening(_) | Phase::Open) {
             // carry on from wherever the opening was
@@ -215,7 +266,7 @@ impl App {
         }
         let (w, h) = (frame.width() as usize, frame.height() as usize);
         genie(frame.data(), &mut self.warped, w, h, p, self.tip_x, 26.0 * self.scale, self.ui.tip_on_top);
-        surface.present(&self.warped, w as u32, h as u32, self.pos.0, self.pos.1);
+        surface.present(&self.warped, w as u32, h as u32, self.pos.0, self.pos.1, self.ui.windowed);
     }
 
     fn send(&self, commands: Vec<Command>) {
@@ -245,6 +296,15 @@ impl App {
     fn run_request(&mut self, r: AppRequest) {
         let view = &mut self.ui.app;
         match r {
+            AppRequest::Minimize => {
+                if let Some(w) = &self.window {
+                    w.set_minimized(true);
+                }
+            }
+            AppRequest::Close => self.close(),
+            AppRequest::Quit => {
+                let _ = self.proxy.send_event(AppEvent::Quit);
+            }
             AppRequest::Check => check_version(self.proxy.clone(), false),
             AppRequest::InstallUpdate => check_version(self.proxy.clone(), true),
             AppRequest::AutoUpdate(on) => {
@@ -298,7 +358,7 @@ impl ApplicationHandler<AppEvent> for App {
             }
         });
         if self.open_at_start {
-            self.open(el, None);
+            self.open_window(el);
         }
     }
 
@@ -332,11 +392,10 @@ impl ApplicationHandler<AppEvent> for App {
                 self.dirty = true;
             }
             AppEvent::Show => {
-                if !matches!(self.phase, Phase::Opening(_) | Phase::Open) {
-                    self.open(el, None);
-                }
+                self.open_window(el);
             }
             AppEvent::Open(a) => match self.phase {
+                Phase::Open if self.ui.windowed => self.open_window(el),
                 Phase::Opening(_) | Phase::Open => self.close(),
                 // clicking the icon took the focus away and already closed it: closing was the point
                 _ if self.closed_at.elapsed() < Duration::from_millis(400) => {}
@@ -347,8 +406,18 @@ impl ApplicationHandler<AppEvent> for App {
 
     fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, ev: WindowEvent) {
         match ev {
-            WindowEvent::Focused(false) if !self.pinned => self.close(),
+            WindowEvent::Focused(false) if !self.pinned && !self.ui.windowed => self.close(),
             WindowEvent::CloseRequested => self.close(),
+            // dragged (a minimized window is "moved" far off the screen)
+            WindowEvent::Moved(p) if self.ui.windowed && p.x > -30_000 => {
+                self.pos = (p.x, p.y);
+                self.window_pos = Some(self.pos);
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.ui.on_title_bar() => {
+                if let Some(w) = &self.window {
+                    let _ = w.drag_window();
+                }
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 let c = self.ui.pointer_moved(position.x as f32 / self.scale, position.y as f32 / self.scale);
                 self.send(c);
@@ -378,7 +447,9 @@ impl ApplicationHandler<AppEvent> for App {
                 event: KeyEvent { logical_key: Key::Named(NamedKey::Escape), state: ElementState::Pressed, .. },
                 ..
             } => {
-                self.close();
+                if !self.ui.windowed {
+                    self.close();
+                }
             }
             WindowEvent::RedrawRequested => self.dirty = true,
             _ => {}
@@ -409,7 +480,8 @@ impl ApplicationHandler<AppEvent> for App {
         self.last_step = now;
         let moving = self.ui.step(dt);
         let animating = matches!(self.phase, Phase::Opening(_) | Phase::Closing(_));
-        if animating || moving || self.dirty {
+        let minimized = self.ui.windowed && self.window.as_ref().is_some_and(|w| w.is_minimized() == Some(true));
+        if !minimized && (animating || moving || self.dirty) {
             let ui = moving || self.dirty;
             self.dirty = false;
             self.draw(ui);
@@ -427,7 +499,7 @@ impl ApplicationHandler<AppEvent> for App {
             }
             _ => {}
         }
-        let busy = animating || moving || self.dirty;
+        let busy = !minimized && (animating || moving || self.dirty);
         el.set_control_flow(if busy { ControlFlow::WaitUntil(self.next_frame) } else { ControlFlow::Wait });
     }
 }

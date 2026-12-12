@@ -18,3 +18,6 @@ pub const NOISE_HIGH: &str = "M5 15 V18 M9.7 12 V18 M14.3 9 V18 M19 6 V18";
 pub const NOISE_LOW: &str = "M5 6 V18 M9.7 9 V18 M14.3 12 V18 M19 15 V18";
 /// Filled: the charging bolt, over the battery.
 pub const BOLT: &str = "M13.5 3 L6 13.5 H11 L10 21 L18 10.5 H12.5 Z";
+/// The window's buttons.
+pub const MINIMIZE: &str = "M5 12 H19";
+pub const CLOSE: &str = "M6 6 L18 18 M18 6 L6 18";

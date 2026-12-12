@@ -16,7 +16,7 @@ use crate::update::{self, Status};
 const CONTENT_Y: f32 = 280.0;
 const SEARCHING_Y: f32 = 258.0;
 
-const TABS: [(Tab, &str, &str); 3] = [
+pub(super) const TABS: [(Tab, &str, &str); 3] = [
     (Tab::Sound, "tab.sound", icons::SOUND),
     (Tab::Controls, "tab.controls", icons::TOUCH),
     (Tab::Settings, "tab.settings", icons::SLIDERS),
@@ -35,6 +35,7 @@ fn reason(state: &DeviceState) -> Option<String> {
 
 impl Ui {
     pub(super) fn draw_page(&mut self, p: &mut Painter) {
+        self.w = WIDTH;
         let state = self.state.clone();
         let paired = state.address.is_some();
         let top = if paired { CONTENT_Y } else { SEARCHING_Y };
@@ -43,15 +44,7 @@ impl Ui {
         // would cut the top of the first card)
         self.clip_top = top - 8.0;
         let start = top - self.scroll;
-        let end = match self.tab {
-            _ if !paired => {
-                let y = self.background_card(p, start, &state);
-                self.app_card(p, y)
-            }
-            Tab::Sound => self.sound_tab(p, start, &state),
-            Tab::Controls => self.controls_tab(p, start, &state),
-            Tab::Settings => self.settings_tab(p, start, &state),
-        };
+        let end = self.content(p, start, &state);
         // (the last card leaves 16 px under it)
         self.scroll_max = (end - start + top - HEIGHT).max(0.0);
         self.scroll = self.scroll.min(self.scroll_max);
@@ -64,6 +57,19 @@ impl Ui {
         }
 
         if paired { self.header(p, &state) } else { self.searching(p) }
+    }
+
+    /// The open tab; without a paired pair, what works without one. Returns where it ended.
+    pub(super) fn content(&mut self, p: &mut Painter, y: f32, state: &DeviceState) -> f32 {
+        match self.tab {
+            _ if state.address.is_none() => {
+                let y = self.background_card(p, y, state);
+                self.app_card(p, y)
+            }
+            Tab::Sound => self.sound_tab(p, y, state),
+            Tab::Controls => self.controls_tab(p, y, state),
+            Tab::Settings => self.settings_tab(p, y, state),
+        }
     }
 
     fn searching(&mut self, p: &mut Painter) {
@@ -97,12 +103,7 @@ impl Ui {
         let mut g = self.glass(a);
         g.on = self.active(a, !state.connected);
         p.glass(16.0, y, WIDTH - 32.0, 36.0, 12.0, g);
-        let key = match (self.pending, state.connected) {
-            (Some((true, _)), _) => "device.connecting",
-            (Some((false, _)), _) => "device.disconnecting",
-            (None, true) => "device.disconnect",
-            (None, false) => "device.connect",
-        };
+        let key = self.connection_key();
         let c = if state.connected { theme().blue } else { 0xFFFFFF };
         p.text(WIDTH / 2.0, y + 22.5, &t(key), 12.0, true, color(c, 1.0), 0.5);
 
@@ -115,12 +116,22 @@ impl Ui {
         });
     }
 
+    /// What the connection button says.
+    pub(super) fn connection_key(&self) -> &'static str {
+        match (self.pending, self.state.connected) {
+            (Some((true, _)), _) => "device.connecting",
+            (Some((false, _)), _) => "device.disconnecting",
+            (None, true) => "device.disconnect",
+            (None, false) => "device.connect",
+        }
+    }
+
     /// The line saying why the controls under it are disabled; nothing when they are not.
     fn notice(&mut self, p: &mut Painter, y: f32, state: &DeviceState) -> f32 {
         let Some(text) = reason(state) else { return y };
-        let lines = p.wrap(&text, 10.5, WIDTH - 86.0);
+        let lines = p.wrap(&text, 10.5, self.w - 86.0);
         let h = 20.0 + 17.0 * lines.len() as f32;
-        p.fill(&shapes::rounded_rect(16.0, y, WIDTH - 32.0, h, 12.0), Shader::SolidColor(color(theme().card, 1.0)));
+        p.fill(&shapes::rounded_rect(16.0, y, self.w - 32.0, h, 12.0), Shader::SolidColor(color(theme().card, 1.0)));
         p.icon(icons::WARNING, 36.0, y + h / 2.0, 16.0, color(theme().orange, 1.0), 1.7);
         for (k, line) in lines.iter().enumerate() {
             p.text(54.0, y + 22.5 + 17.0 * k as f32, line, 10.5, false, color(theme().text, 0.9), 0.0);
@@ -136,8 +147,8 @@ impl Ui {
         section_title(p, 20.0, y + 8.0, &t("section.noise"));
         p.alpha = if live { 1.0 } else { 0.4 };
         // round buttons, as in the Control Center; the selected one fills with blue
-        p.fill(&shapes::rounded_rect(16.0, y + 18.0, WIDTH - 32.0, 88.0, 14.0), Shader::SolidColor(color(theme().card, 1.0)));
-        let w = (WIDTH - 40.0) / 4.0;
+        p.fill(&shapes::rounded_rect(16.0, y + 18.0, self.w - 32.0, 88.0, 14.0), Shader::SolidColor(color(theme().card, 1.0)));
+        let w = (self.w - 40.0) / 4.0;
         for (k, m) in NoiseMode::ALL.into_iter().enumerate() {
             let (x, a, on) = (20.0 + k as f32 * w, Action::Mode(m), state.mode() == Some(m));
             if live {
@@ -261,7 +272,7 @@ impl Ui {
         }
         rows.push(Row::Info { key: "app.version", value: update::current() });
         let y = self.card(p, y, Some("section.app"), &rows);
-        p.text_fit(WIDTH / 2.0, y + 2.0, &t("app.disclaimer"), 9.5, WIDTH - 40.0, false, color(theme().text3, 1.0), 0.5);
+        p.text_fit(self.w / 2.0, y + 2.0, &t("app.disclaimer"), 9.5, self.w - 40.0, false, color(theme().text3, 1.0), 0.5);
         y + 16.0
     }
 }

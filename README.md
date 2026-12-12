@@ -4,7 +4,8 @@ App de bandeja para usar os **AirPods Pro 3 no Windows 11**. Código aberto (MIT
 
 > Projeto independente, **sem vínculo com a Apple**. AirPods é marca registrada da Apple Inc.
 
-<p><img src="docs/screens/som.png" width="260" alt="Aba Som"> <img src="docs/screens/sons-de-fundo.png" width="260" alt="Sons de fundo"> <img src="docs/screens/controles.png" width="260" alt="Aba Controles no tema claro"></p>
+<p><img src="docs/screens/janela.png" width="640" alt="Janela, tema escuro"></p>
+<p><img src="docs/screens/janela-clara.png" width="440" alt="Janela, tema claro"> <img src="docs/screens/som.png" width="190" alt="Painel da bandeja"></p>
 
 ## O que faz
 
@@ -30,8 +31,8 @@ não tem assinatura digital paga, então o SmartScreen do Windows pode avisar na
 > **Versão inicial.** Ler a bateria e a conexão já foi conferido com um AirPods Pro 3. Conectar pelo botão, pausar ao
 > tirar do ouvido, o modo de chamada e a ponte de controle ainda não foram testados no fone.
 
-O ícone fica na bandeja. Clique nele para abrir o painel; o botão direito tem
-Abrir e Sair. Em **Ajustes > Aplicativo** dá para instalar no computador, iniciar com o Windows e
+O ícone fica na bandeja: clique nele para o painel rápido. Pelo atalho (ou por Abrir, no botão direito)
+ele abre como uma janela normal; fechar a janela deixa o app na bandeja. Em **Ajustes > Aplicativo** dá para instalar no computador, iniciar com o Windows e
 escolher se ele se atualiza sozinho.
 
 ## Desenvolver

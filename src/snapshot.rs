@@ -63,7 +63,7 @@ fn open_state() -> DeviceState {
 pub fn run(dir: &str, s: f32) {
     let fonts = Fonts::load();
     let (w, h) = ((ui::WIDTH * s).round() as u32, ((ui::HEIGHT + ui::GAP) * s).round() as u32);
-    let mut pm = Pixmap::new(w, h).unwrap();
+    let mut panel = Pixmap::new(w, h).unwrap();
     let save = |pm: &Pixmap, name: &str| {
         pm.save_png(format!("{dir}/{name}.png")).unwrap_or_else(|e| panic!("{}: {e}", t("error.snapshot")));
     };
@@ -95,6 +95,12 @@ pub fn run(dir: &str, s: f32) {
         ("searching_end", &searching, &portable, Tab::Sound, END),
         ("disconnected", &disconnected, &installed, Tab::Sound, 0.0),
         ("sound", &open, &installed, Tab::Sound, 0.0),
+        ("window", &open, &installed, Tab::Sound, 0.0),
+        ("window_background", &background, &installed, Tab::Sound, END),
+        ("window_controls", &open, &installed, Tab::Controls, 0.0),
+        ("window_settings", &no_channel, &installed, Tab::Settings, 0.0),
+        ("window_no_channel", &no_channel, &installed, Tab::Sound, 0.0),
+        ("window_searching", &searching, &installed, Tab::Sound, 0.0),
         ("sound_adaptive", &adaptive, &installed, Tab::Sound, 0.0),
         ("sound_background", &adaptive, &installed, Tab::Sound, END),
         ("sound_no_channel", &no_channel, &installed, Tab::Sound, 0.0),
@@ -114,6 +120,9 @@ pub fn run(dir: &str, s: f32) {
         u.update(state.clone());
         u.app = app.clone();
         u.preview(tab);
+        u.windowed = name.starts_with("window");
+        let (w, h) = u.size();
+        let mut pm = Pixmap::new((w * s).round() as u32, (h * s).round() as u32).unwrap();
         // the controls learn their new "on" state while drawing
         for _ in 0..60 {
             u.draw(&mut pm, s, &fonts);
@@ -124,8 +133,11 @@ pub fn run(dir: &str, s: f32) {
         save(&pm, &format!("{name}{}", if light { "_light" } else { "" }));
     }
 
+    let mut u = Ui::new();
+    u.update(open.clone());
+    u.draw(&mut panel, s, &fonts);
     let mut out = vec![0u8; (w * h * 4) as usize];
-    genie(pm.data(), &mut out, w as usize, h as usize, 0.4, 290.0 * s, 26.0 * s, false);
+    genie(panel.data(), &mut out, w as usize, h as usize, 0.4, 290.0 * s, 26.0 * s, false);
     save(&Pixmap::from_vec(out, IntSize::from_wh(w, h).unwrap()).unwrap(), "genie");
 
     // assets/icon.ico is made of these

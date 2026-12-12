@@ -21,8 +21,6 @@ mod win {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use winit::window::Window;
 
-    /// Layered + kept out of the taskbar and Alt+Tab.
-    const STYLE: isize = (WS_EX_LAYERED.0 | WS_EX_TOOLWINDOW.0) as isize;
 
     pub struct Surface {
         hwnd: HWND,
@@ -37,17 +35,20 @@ mod win {
             let Ok(RawWindowHandle::Win32(h)) = window.window_handle().map(|h| h.as_raw()) else { unreachable!() };
             let hwnd = HWND(h.hwnd.get() as *mut c_void);
             unsafe {
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | STYLE);
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_LAYERED.0 as isize);
                 Surface { hwnd, dc: CreateCompatibleDC(None), bitmap: HBITMAP::default(), bits: std::ptr::null_mut(), size: (0, 0) }
             }
         }
 
-        pub fn present(&mut self, rgba: &[u8], w: u32, h: u32, x: i32, y: i32) {
+        /// `windowed`: in the taskbar and Alt+Tab, like any window.
+        pub fn present(&mut self, rgba: &[u8], w: u32, h: u32, x: i32, y: i32, windowed: bool) {
             unsafe {
                 // winit rewrites the extended style when showing/hiding the window and drops "layered"
                 let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
-                if ex & STYLE != STYLE {
-                    SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, ex | STYLE);
+                let tool = WS_EX_TOOLWINDOW.0 as isize;
+                let wanted = (ex & !tool) | WS_EX_LAYERED.0 as isize | if windowed { 0 } else { tool };
+                if ex != wanted {
+                    SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, wanted);
                 }
                 if self.size != (w, h) {
                     let bmi = BITMAPINFO {
@@ -120,7 +121,7 @@ mod x11 {
             Surface { _context: context, surface, window, size: (0, 0), pos: (i32::MIN, 0) }
         }
 
-        pub fn present(&mut self, rgba: &[u8], w: u32, h: u32, x: i32, y: i32) {
+        pub fn present(&mut self, rgba: &[u8], w: u32, h: u32, x: i32, y: i32, _windowed: bool) {
             if self.size != (w, h) {
                 let _ = self.window.request_inner_size(PhysicalSize::new(w, h));
                 let _ = self.surface.resize(NonZeroU32::new(w).unwrap(), NonZeroU32::new(h).unwrap());
