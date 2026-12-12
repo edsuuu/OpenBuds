@@ -1,6 +1,7 @@
 //! OS glue: putting pixels on screen with per-pixel transparency, the tray icon, and
 //! keeping a single copy running.
 
+pub mod hotkey;
 pub mod instance;
 pub mod surface;
 pub mod tray;
@@ -34,6 +35,46 @@ pub fn headphones_icon(size: u32) -> Option<Vec<u8>> {
         }
     });
     Some(alpha)
+}
+
+/// A game, a video or a presentation takes the whole screen: nothing may come over it.
+#[cfg(windows)]
+pub fn full_screen() -> bool {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+    use windows::Win32::UI::Shell::{
+        QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_STYLE, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect, WS_CAPTION,
+    };
+    unsafe {
+        if let Ok(QUNS_BUSY | QUNS_PRESENTATION_MODE | QUNS_RUNNING_D3D_FULL_SCREEN) = SHQueryUserNotificationState() {
+            return true;
+        }
+        // a borderless game may go unnoticed: a window in use, with no title bar, over a whole monitor
+        let w = GetForegroundWindow();
+        let (mut r, mut class) = (RECT::default(), [0u16; 32]);
+        let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if GetWindowRect(w, &mut r).is_err() || !GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mut m).as_bool() {
+            return false;
+        }
+        let len = GetClassNameW(w, &mut class) as usize;
+        let desktop = ["Progman", "WorkerW"].contains(&String::from_utf16_lossy(&class[..len]).as_str());
+        let m = m.rcMonitor;
+        let covers = r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom;
+        covers && !desktop && GetWindowLongW(w, GWL_STYLE) as u32 & WS_CAPTION.0 != WS_CAPTION.0
+    }
+}
+
+/// Bottom right corner of the main monitor, over the taskbar.
+#[cfg(windows)]
+pub fn corner() -> Option<(i32, i32)> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW};
+    let mut r = RECT::default();
+    unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, Some((&raw mut r).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) }.ok()?;
+    Some((r.right, r.bottom))
 }
 
 /// Whether Windows is in its light theme: "AppsUseLightTheme" or, for the taskbar, "SystemUsesLightTheme".

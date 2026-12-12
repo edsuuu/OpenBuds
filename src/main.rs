@@ -2,9 +2,9 @@
 //! AirPods Pro 3 in the tray: lives in the background and, when the tray icon is clicked, the panel
 //! comes out of the taskbar with the genie effect. All drawn on the CPU (tiny-skia), no GPU or WebView.
 //!
-//! - `app`: window, open/close animation, input. `ui`: the panel. `render`: drawing.
+//! - `app`: window, open/close animation, input. `popup`: the card of the opened case. `ui`: the panel. `render`: drawing.
 //! - `link`: ties `system` (Windows), `aap` (the control channel) and `background` (sounds) together.
-//! - `device`: the types they share. `install` + `update`: the app itself. `i18n` + `locales/`: texts.
+//! - `device`: the types they share. `alerts`: when to show the card and warn of a low battery. `install` + `update`: the app itself. `i18n` + `locales/`: texts.
 //!
 //! Flags: `--open` (show the panel at start), `--pinned` (does not close on focus loss),
 //! `--snapshot <dir>` (render the screens to PNGs; `--scale 2` for 2×), `--lang <code>` (en, pt-BR),
@@ -12,6 +12,7 @@
 //! `--call-mode on|off` (the elevated relaunch) and `--uninstall`. `--install` does what the button does.
 
 mod aap;
+mod alerts;
 mod app;
 mod background;
 mod device;
@@ -19,6 +20,7 @@ mod i18n;
 mod install;
 mod link;
 mod platform;
+mod popup;
 mod render;
 mod snapshot;
 mod system;
@@ -31,6 +33,7 @@ use std::sync::atomic::Ordering;
 use winit::event_loop::EventLoop;
 
 use crate::app::{App, AppEvent};
+use crate::device::News;
 use crate::i18n::t;
 
 fn main() {
@@ -78,8 +81,12 @@ fn main() {
     }
     update::clean_up();
     let tx = Mutex::new(proxy.clone());
-    let link = link::start(move |state| {
-        let _ = tx.lock().unwrap().send_event(AppEvent::Device(state));
+    let link = link::start(move |news| {
+        let _ = tx.lock().unwrap().send_event(match news {
+            News::State(state) => AppEvent::Device(state),
+            News::CaseOpened => AppEvent::CaseOpened,
+            News::LowBattery(b) => AppEvent::LowBattery(b),
+        });
     });
     let mut app = App::new(proxy, link, ui::Ui::new(), has("--open") || has("--pinned"), has("--pinned"));
     event_loop.run_app(&mut app).unwrap_or_else(|e| panic!("{}: {e}", t("error.event_loop")));

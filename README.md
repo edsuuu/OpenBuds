@@ -13,9 +13,11 @@ App de bandeja para usar os **AirPods Pro 3 no Windows 11**. Código aberto (MIT
 | --- | --- |
 | Bateria dos fones e do estojo (de 10 em 10%) | Bateria exata |
 | Conectar e desconectar do PC | Modo de ruído e Áudio Adaptável |
-| Pausar ao tirar do ouvido | Percepção de conversa, volume personalizado |
+| Pausar ao tirar do ouvido ou ao desconectar; volume ao conectar | Percepção de conversa, volume personalizado |
 | Modo de chamada do Windows | Haste, microfone, volume dos tons e demais ajustes do fone |
 | Sons de fundo: chuva, oceano, riacho e ruídos | |
+| Cartão com as baterias ao abrir o estojo, aviso de bateria fraca | |
+| Atalho Ctrl + Alt + Shift + B para conectar e desconectar (desligado de fábrica) | |
 
 O Windows não deixa apps comuns abrirem o canal de controle dos AirPods. O WPods é um app à parte
 que abre esse canal; o OpenBuds só conversa com ele. Sem ele, esses ajustes aparecem desabilitados.
@@ -29,9 +31,10 @@ Baixe o `OpenBuds.exe` em [Releases](https://github.com/edsuuu/OpenBuds/releases
 não tem assinatura digital paga, então o SmartScreen do Windows pode avisar na primeira vez.
 
 > **Versão inicial.** Ler a bateria e a conexão já foi conferido com um AirPods Pro 3. Conectar pelo botão, pausar ao
-> tirar do ouvido, o modo de chamada e a ponte de controle ainda não foram testados no fone.
+> tirar do ouvido ou ao desconectar, o volume ao conectar, o cartão do estojo, o aviso de bateria fraca, o modo de
+> chamada e a ponte de controle ainda não foram testados no fone.
 
-O ícone fica na bandeja: clique nele para o painel rápido. Pelo atalho (ou por Abrir, no botão direito)
+O ícone fica na bandeja: clique nele para o painel rápido; o botão direito conecta, desconecta e troca o modo de ruído. Pelo atalho (ou por Abrir, no botão direito)
 ele abre como uma janela normal; fechar a janela deixa o app na bandeja. Em **Ajustes > Aplicativo** dá para instalar no computador, iniciar com o Windows e
 escolher se ele se atualiza sozinho.
 
@@ -44,3 +47,9 @@ cargo test
 ```
 
 Os textos ficam em `locales/` (pt-BR e en, com as mesmas chaves).
+
+## Créditos
+
+O som de chuva vem de [Light Rain, Distant Thunder](https://freesound.org/people/kvgarlic/sounds/349454/), de kvgarlic
+(CC0), [pelo Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Light_Rain_Distant_Thunder_July_5th_2016.wav).
+O trecho foi limpo, emendado em círculo e comprimido.

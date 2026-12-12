@@ -217,7 +217,10 @@ pub struct Broadcast {
     pub battery: Battery,
     /// One per earbud, in no particular order (only the count matters).
     pub in_ear: [bool; 2],
-    pub both_in_case: bool,
+    /// How many earbuds are in the case.
+    pub in_case: u8,
+    /// Only an earbud in the case knows: `None` when the one that sent this is out.
+    pub lid_open: Option<bool>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -269,6 +272,65 @@ pub struct Background {
 impl Default for Background {
     fn default() -> Background {
         Background { on: false, sound: Sound::default(), volume: 50 }
+    }
+}
+
+/// The on/off options of the app itself.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Toggle {
+    /// Pause media when an earbud leaves the ear, resume when it is back.
+    AutoPause,
+    /// Pause media when the earbuds disconnect from this PC.
+    PauseOnDisconnect,
+    /// Set [`Options::connect_volume`] when the earbuds connect to this PC.
+    ConnectVolume,
+    /// The card shown when the case opens.
+    CaseCard,
+    LowBattery,
+    /// The global shortcut that connects and disconnects.
+    Hotkey,
+}
+
+impl Toggle {
+    pub const ALL: [Toggle; 6] =
+        [Toggle::AutoPause, Toggle::PauseOnDisconnect, Toggle::ConnectVolume, Toggle::CaseCard, Toggle::LowBattery, Toggle::Hotkey];
+
+    /// Label key suffix: `setting.<key>`; also its name in the prefs.
+    pub fn key(self) -> &'static str {
+        match self {
+            Toggle::AutoPause => "auto_pause",
+            Toggle::PauseOnDisconnect => "pause_on_disconnect",
+            Toggle::ConnectVolume => "set_volume",
+            Toggle::CaseCard => "case_card",
+            Toggle::LowBattery => "low_battery",
+            Toggle::Hotkey => "hotkey",
+        }
+    }
+}
+
+/// The local options, saved to disk.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Options {
+    on: [bool; 6],
+    /// 0-100.
+    pub connect_volume: u8,
+}
+
+impl Default for Options {
+    fn default() -> Options {
+        let on = Toggle::ALL.map(|t| matches!(t, Toggle::CaseCard | Toggle::LowBattery));
+        Options { on, connect_volume: 50 }
+    }
+}
+
+impl Options {
+    pub fn is(&self, t: Toggle) -> bool {
+        self.on[t as usize]
+    }
+
+    pub fn with(mut self, t: Toggle, on: bool) -> Options {
+        self.on[t as usize] = on;
+        self
     }
 }
 
@@ -333,11 +395,13 @@ pub struct DeviceState {
     /// Last value read of each control; empty unless the channel is open.
     pub controls: BTreeMap<Control, u8>,
     pub info: Option<Info>,
-    /// Local option: pause media when an earbud leaves the ear, resume when it is back.
-    pub auto_pause: bool,
+    pub options: Options,
     /// Local: Windows' call mode (Hands-Free) is enabled for the earbuds. Off = stereo sound is
     /// kept in calls but their microphone does not work on this PC. `None` = unknown (switch disabled).
     pub call_mode: Option<bool>,
+    /// The case only reports with an earbud inside or its lid open: its last known level (kept
+    /// between runs).
+    pub last_case: Option<Cell>,
     /// Local: background sounds. Work without the earbuds too.
     pub background: Background,
 }
@@ -355,6 +419,17 @@ impl DeviceState {
         self.get(Control::Mode).and_then(NoiseMode::from_value)
     }
 
+    fn remember_case(&mut self) {
+        if let Some(c) = self.battery.and_then(|b| b.case) {
+            self.last_case = Some(Cell { charging: false, ..c });
+        }
+    }
+
+    /// What to show for the case: its level now, or the last known one.
+    pub fn case(&self) -> Option<Cell> {
+        self.battery.and_then(|b| b.case).or(self.last_case)
+    }
+
     /// Whether the controls can be changed (else they are drawn disabled).
     pub fn controllable(&self) -> bool {
         self.connected && self.channel == Channel::Open
@@ -364,10 +439,10 @@ impl DeviceState {
     pub fn apply(&mut self, ev: Event) -> bool {
         let before = self.clone();
         match ev {
-            Event::Paired(None) => *self = DeviceState { auto_pause: self.auto_pause, background: self.background, ..DeviceState::default() },
+            Event::Paired(None) => self.forget(),
             Event::Paired(Some(p)) => {
                 if self.address != Some(p.address) {
-                    *self = DeviceState { auto_pause: self.auto_pause, background: self.background, ..DeviceState::default() };
+                    self.forget();
                 }
                 self.address = Some(p.address);
                 if self.info.is_none() {
@@ -387,6 +462,7 @@ impl DeviceState {
                 }
                 if !self.battery_exact {
                     self.battery = b.map(|b| b.battery).filter(|b| !b.is_empty());
+                    self.remember_case();
                 }
             }
             Event::Channel(Channel::Open) => self.channel = Channel::Open,
@@ -399,6 +475,7 @@ impl DeviceState {
                 all.case = b.case.or(all.case);
                 self.battery = Some(all);
                 self.battery_exact = true;
+                self.remember_case();
             }
             Event::Aap(AapEvent::InEar(e)) => self.in_ear = Some(e),
             Event::Aap(AapEvent::Control(c, v)) => {
@@ -410,11 +487,16 @@ impl DeviceState {
                 }
                 self.info = Some(i);
             }
-            Event::AutoPause(on) => self.auto_pause = on,
+            Event::Options(o) => self.options = o,
             Event::CallMode(on) => self.call_mode = on,
             Event::Background(b) => self.background = b,
         }
         *self != before
+    }
+
+    /// Keeps only what is not about the earbuds.
+    fn forget(&mut self) {
+        *self = DeviceState { options: self.options, background: self.background, ..DeviceState::default() };
     }
 
     fn close_channel(&mut self, c: Channel) {
@@ -458,13 +540,24 @@ pub enum Event {
     /// `aap::session`.
     Channel(Channel),
     Aap(AapEvent),
-    /// `link`: the local option, as loaded or just changed.
-    AutoPause(bool),
+    /// `link`: the local options, as loaded or just changed.
+    Options(Options),
     /// `link`: call mode as read from Windows (at pairing and after every change, also a failed
     /// or declined one, so the switch goes back).
     CallMode(Option<bool>),
     /// `link`: as loaded or just changed.
     Background(Background),
+}
+
+/// What `link` tells the app.
+#[derive(Clone, PartialEq, Debug)]
+pub enum News {
+    /// The whole state, at start and on every change.
+    State(DeviceState),
+    /// The case was just opened.
+    CaseOpened,
+    /// Only the earbuds that just got low are `Some`.
+    LowBattery(Battery),
 }
 
 /// What the UI asks of `link`.
@@ -476,8 +569,8 @@ pub enum Command {
     /// Write one control (ignored unless the channel is open). The UI also sets it in its own
     /// copy of the state right away; the earbuds' echo confirms it.
     Set(Control, u8),
-    /// Turn the local option on or off (saved to disk).
-    AutoPause(bool),
+    /// All the local options (saved to disk).
+    Options(Options),
     /// Enable or disable Windows' call mode for the earbuds. Only ever sent on the user's click;
     /// may raise a UAC prompt for that one change.
     CallMode(bool),
@@ -513,7 +606,7 @@ mod tests {
         let mut s = DeviceState::default();
         assert!(s.apply(Event::Paired(Some(Paired { address: 1, name: "Buds".into() }))));
         assert!(s.apply(Event::Connected(true)));
-        let coarse = Broadcast { battery: Battery { left: cell(90), right: cell(90), case: None }, in_ear: [true, true], both_in_case: false };
+        let coarse = Broadcast { battery: Battery { left: cell(90), right: cell(90), case: None }, in_ear: [true, true], in_case: 0, lid_open: None };
         assert!(s.apply(Event::Broadcast(Some(coarse))));
         assert!(!s.apply(Event::Broadcast(Some(coarse))));
         assert!(s.apply(Event::Channel(Channel::Open)));
@@ -528,8 +621,25 @@ mod tests {
         assert!(s.controls.is_empty() && s.battery.is_none() && !s.controllable());
         s.apply(Event::Broadcast(Some(coarse)));
         assert_eq!(s.battery, Some(coarse.battery));
-        s.apply(Event::AutoPause(true));
+        assert_eq!(s.case(), None);
+        let in_case = Battery { case: Some(Cell { level: 40, charging: true }), ..coarse.battery };
+        s.apply(Event::Broadcast(Some(Broadcast { battery: in_case, ..coarse })));
+        assert_eq!(s.case(), in_case.case);
+        s.apply(Event::Broadcast(Some(coarse)));
+        s.apply(Event::Broadcast(None));
+        assert_eq!(s.case(), cell(40));
+        let options = Options::default().with(Toggle::AutoPause, true);
+        s.apply(Event::Options(options));
         s.apply(Event::Paired(None));
-        assert_eq!(s, DeviceState { auto_pause: true, ..DeviceState::default() });
+        assert_eq!(s, DeviceState { options, ..DeviceState::default() });
+    }
+
+    #[test]
+    fn options_start_as_promised() {
+        let on: Vec<_> = Toggle::ALL.into_iter().filter(|t| Options::default().is(*t)).collect();
+        assert_eq!(on, [Toggle::CaseCard, Toggle::LowBattery]);
+        for t in Toggle::ALL {
+            assert!(Options::default().with(t, true).is(t) && !Options::default().with(t, false).is(t));
+        }
     }
 }

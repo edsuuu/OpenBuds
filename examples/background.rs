@@ -1,4 +1,4 @@
-//! Writes 10 s of each background sound as WAV and prints the levels. Never plays anything.
+//! Writes 20 s of each background sound as WAV and prints the levels and the CPU time (use --release). Never plays anything.
 #![allow(dead_code)]
 #[path = "../src/background.rs"]
 mod background;
@@ -110,12 +110,16 @@ fn wav(x: &[[f32; 2]]) -> Vec<u8> {
 fn main() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target-d").join("sounds");
     std::fs::create_dir_all(&dir).unwrap();
-    println!("{:15} {:>6} {:>6} {:>6}   octave bands from <125 Hz to >8 kHz, dB", "60 s, vol. 100", "RMS", "peak", "LUFS");
+    let head = ["RMS", "peak", "LUFS", "CPU %"].map(|h| format!("{h:>7}")).join("");
+    println!("60 s, vol. 100 {head}   octave bands from <125 Hz to >8 kHz, dB");
     for sound in Sound::ALL {
+        let begin = std::time::Instant::now();
         let x = render(sound, RATE, 60);
+        // of one core; render() also makes one second that it throws away
+        let cpu = begin.elapsed().as_secs_f64() / 61.0 * 100.0;
         let shape = bands(&x).map(|b| format!("{b:6.1}")).join("");
-        println!("{:15} {:6.1} {:6.1} {:6.1}  {shape}", sound.key(), rms(&x), 2.0 * db(peak(&x) as f64), lufs(&x));
-        std::fs::write(dir.join(format!("{}.wav", sound.key())), wav(&x[..10 * RATE as usize])).unwrap();
+        println!("{:15} {:6.1} {:6.1} {:6.1} {cpu:6.2}  {shape}", sound.key(), rms(&x), 2.0 * db(peak(&x) as f64), lufs(&x));
+        std::fs::write(dir.join(format!("{}.wav", sound.key())), wav(&x[..20 * RATE as usize])).unwrap();
     }
     println!("{}", dir.display());
 }
@@ -174,6 +178,68 @@ mod tests {
         assert!((slope(3) + 3.0).abs() < 0.7, "balanced is pink: {}", slope(3));
         assert!(slope(4) > 1.0, "bright: {}", slope(4));
         assert!((slope(5) + 6.0).abs() < 1.0, "dark is brown: {}", slope(5));
+    }
+
+    /// Power spectra of the left channel, `n` samples at a time, and their mean.
+    fn spectra(x: &[[f32; 2]], n: usize) -> (Vec<Vec<f64>>, Vec<f64>) {
+        let hann = |i: usize| (std::f64::consts::PI * i as f64 / n as f64).sin().powi(2);
+        let spectrum = |chunk: &[[f32; 2]]| {
+            let mut re: Vec<f64> = chunk.iter().enumerate().map(|(i, v)| v[0] as f64 * hann(i)).collect();
+            let mut im = vec![0.0; n];
+            fft(&mut re, &mut im);
+            (0..n / 2).map(|k| re[k].powi(2) + im[k].powi(2)).collect()
+        };
+        let frames: Vec<Vec<f64>> = x.chunks_exact(n).map(spectrum).collect();
+        let mean = (0..n / 2).map(|k| frames.iter().map(|f| f[k]).sum::<f64>() / frames.len() as f64).collect();
+        (frames, mean)
+    }
+
+    /// The percentage of 11 ms frames where a frequency from 375 Hz to 9 kHz stands 14 dB over
+    /// those around it. Plain noise has a few by chance.
+    fn chirps(x: &[[f32; 2]]) -> f64 {
+        let (frames, mean) = spectra(x, 512);
+        let chirp = |frame: &&Vec<f64>| {
+            let power: Vec<f64> = frame.iter().zip(&mean).map(|(p, m)| p / m).collect();
+            (4..96usize).any(|k| {
+                let mut near = power[k.saturating_sub(8).max(1)..=k + 8].to_vec();
+                near.sort_by(f64::total_cmp);
+                db(power[k] / near[near.len() / 2]) > 14.0
+            })
+        };
+        100.0 * frames.iter().filter(chirp).count() as f64 / frames.len() as f64
+    }
+
+    /// The highest peak of the long-term spectrum from 250 Hz to 9 kHz, in dB over what is 70 Hz
+    /// away on both sides. Lower down, the low cut of the recorded rain would look like a tone.
+    fn steady_tone(x: &[[f32; 2]]) -> f64 {
+        let (_, mean) = spectra(x, 4096);
+        (22..768).map(|k| db(mean[k] / (mean[k - 6] * mean[k + 6]).sqrt())).fold(f64::MIN, f64::max)
+    }
+
+    /// Drops made of decaying sines sound like chirps: they scored 3 % in the rain and 17 % in
+    /// the stream, where noise scores 0.3 %.
+    #[test]
+    fn water_has_no_tonal_peaks() {
+        for sound in [Sound::Rain, Sound::Stream, Sound::Ocean] {
+            let x = render(sound, RATE, 60);
+            let (chirps, tone) = (chirps(&x), steady_tone(&x));
+            println!("{sound:?}: {chirps:.2} %, {tone:.2} dB");
+            assert!(chirps < 1.0, "{sound:?}: {chirps} % of the frames have a tonal peak");
+            assert!(tone < 2.0, "{sound:?}: a steady tone, {tone} dB over its neighbors");
+        }
+    }
+
+    #[test]
+    fn rain_is_soft_and_loops_without_a_seam() {
+        // more than two rounds of the recording, so the seam is in there wherever it starts
+        let rain = render(Sound::Rain, RATE, 110);
+        let shape = bands(&rain);
+        assert!(shape[7] < -14.0, "no hiss: {shape:?}");
+        let seconds: Vec<f64> = rain.chunks(RATE as usize / 2).map(rms).collect();
+        assert!(spread(&seconds) < 4.0, "steady, no thunder and no gap: {}", spread(&seconds));
+        let round = 51 * RATE as usize;
+        let off = rain[..RATE as usize].iter().zip(&rain[round..]).map(|(a, b)| (a[0] - b[0]).abs()).fold(0.0, f32::max);
+        assert!(off < 0.02, "the same again after one round: {off}");
     }
 
     #[test]

@@ -86,7 +86,7 @@ impl Ui {
         p.text_fit(118.0, y + 36.0, name, 14.0, self.w - 330.0, true, color(th.text, 1.0), 0.0);
         let b = state.battery.unwrap_or_default();
         let mut x = 118.0;
-        for (label, cell) in [("battery.left", b.left), ("battery.right", b.right), ("battery.case", b.case)] {
+        for (label, cell) in [("battery.left", b.left), ("battery.right", b.right), ("battery.case", state.case())] {
             let label = t(label);
             p.text(x, y + 61.0, &label, 10.5, false, color(th.text2, 1.0), 0.0);
             x += p.measure(&label, 10.5, false) + 7.0;
@@ -104,7 +104,7 @@ impl Ui {
         p.text_fit(bx + bw / 2.0, by + 22.5, &t(self.connection_key()), 11.5, bw - 16.0, true, color(c, 1.0), 0.5);
     }
 
-    fn window_button(&mut self, p: &mut Painter, cx: f32, a: Action, icon: &str) {
+    pub(super) fn window_button(&mut self, p: &mut Painter, cx: f32, a: Action, icon: &str) {
         let cy = 22.0;
         self.target(p, cx - 19.0, cy - 16.0, 38.0, 32.0, a);
         let g = self.glass(a);

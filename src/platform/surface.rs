@@ -16,7 +16,8 @@ mod win {
         DIB_RGB_COLORS, DeleteObject, HBITMAP, HDC, SelectObject,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, ULW_ALPHA, UpdateLayeredWindow, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+        GWL_EXSTYLE, GetWindowLongPtrW, HWND_TOPMOST, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+        SetWindowLongPtrW, SetWindowPos, ULW_ALPHA, UpdateLayeredWindow, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use winit::window::Window;
@@ -28,16 +29,24 @@ mod win {
         bitmap: HBITMAP,
         bits: *mut u8,
         size: (u32, u32),
+        /// Never takes the focus, not even when clicked.
+        passive: bool,
     }
 
     impl Surface {
-        pub fn new(window: Arc<Window>) -> Surface {
+        pub fn new(window: Arc<Window>, passive: bool) -> Surface {
             let Ok(RawWindowHandle::Win32(h)) = window.window_handle().map(|h| h.as_raw()) else { unreachable!() };
             let hwnd = HWND(h.hwnd.get() as *mut c_void);
             unsafe {
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_LAYERED.0 as isize);
-                Surface { hwnd, dc: CreateCompatibleDC(None), bitmap: HBITMAP::default(), bits: std::ptr::null_mut(), size: (0, 0) }
+                Surface { hwnd, dc: CreateCompatibleDC(None), bitmap: HBITMAP::default(), bits: std::ptr::null_mut(), size: (0, 0), passive }
             }
+        }
+
+        /// Over the other windows, leaving the focus where it is (winit's own way of showing would take it).
+        pub fn show_passive(&self, on: bool) {
+            let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | if on { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
+            let _ = unsafe { SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) };
         }
 
         /// `windowed`: in the taskbar and Alt+Tab, like any window.
@@ -46,7 +55,11 @@ mod win {
                 // winit rewrites the extended style when showing/hiding the window and drops "layered"
                 let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
                 let tool = WS_EX_TOOLWINDOW.0 as isize;
-                let wanted = (ex & !tool) | WS_EX_LAYERED.0 as isize | if windowed { 0 } else { tool };
+                let mut wanted = (ex & !tool) | WS_EX_LAYERED.0 as isize | if windowed { 0 } else { tool };
+                if self.passive {
+                    // winit's "app window" would put a button in the taskbar
+                    wanted = (wanted | WS_EX_NOACTIVATE.0 as isize) & !(WS_EX_APPWINDOW.0 as isize);
+                }
                 if ex != wanted {
                     SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, wanted);
                 }

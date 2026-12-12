@@ -2,14 +2,17 @@
 //! the UI's commands.
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinHandle;
 
 use crate::aap;
+use crate::alerts::{CaseWatch, Connection, Levels, LowBattery};
 use crate::background::Player;
-use crate::device::{AapEvent, BRIDGE_PIPE, Background, Channel, Command, Control, DeviceState, Event, Reason, debug};
+use crate::device::{
+    AapEvent, BRIDGE_PIPE, Background, Broadcast, Cell, Channel, Command, Control, DeviceState, Event, News, Reason, Toggle, debug,
+};
 use crate::system::call_mode::{self, Error};
 use crate::system::media::{self, Action, AutoPause};
 use crate::system::prefs::{self, Prefs};
@@ -23,8 +26,8 @@ impl Link {
     }
 }
 
-/// Runs on its own thread; `emit` gets the whole state at start and on every change.
-pub fn start(emit: impl Fn(DeviceState) + Send + Sync + 'static) -> Link {
+/// Runs on its own thread.
+pub fn start(emit: impl Fn(News) + Send + Sync + 'static) -> Link {
     let (tx, rx) = unbounded_channel();
     thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
@@ -47,7 +50,7 @@ pub fn call_mode_cli(arg: Option<&str>) -> i32 {
     }
 }
 
-async fn run(mut commands: UnboundedReceiver<Command>, emit: &(dyn Fn(DeviceState) + Send + Sync)) {
+async fn run(mut commands: UnboundedReceiver<Command>, emit: &(dyn Fn(News) + Send + Sync)) {
     let (events, mut incoming) = unbounded_channel();
     let prefs = prefs::load();
     let mut hub = Hub {
@@ -59,10 +62,14 @@ async fn run(mut commands: UnboundedReceiver<Command>, emit: &(dyn Fn(DeviceStat
         auto_pause: AutoPause::new(),
         media: media_worker(),
         was_active: false,
+        connection: Connection::default(),
+        case_watch: CaseWatch::default(),
+        levels: Levels::default(),
+        low_battery: LowBattery::default(),
     };
-    hub.handle(Event::AutoPause(prefs.auto_pause));
+    hub.handle(Event::Options(prefs.options));
     hub.handle(Event::Background(Background { on: false, sound: prefs.sound, volume: prefs.volume }));
-    emit(hub.state.clone());
+    emit(News::State(hub.state.clone()));
     thread::spawn(move || search(events));
 
     loop {
@@ -73,11 +80,13 @@ async fn run(mut commands: UnboundedReceiver<Command>, emit: &(dyn Fn(DeviceStat
             },
             e = incoming.recv() => e,
         };
-        if let Some(e) = event
-            && hub.handle(e)
-        {
-            emit(hub.state.clone());
+        let Some(event) = event else { continue };
+        let heard = if let Event::Broadcast(b) = &event { *b } else { None };
+        if hub.handle(event) {
+            emit(News::State(hub.state.clone()));
         }
+        // after the state: what is shown for them must already be in it
+        hub.alerts(heard, emit);
     }
 }
 
@@ -101,17 +110,10 @@ fn search(events: UnboundedSender<Event>) {
     }
 }
 
-/// One at a time and in order, off the runtime (players can be slow); `None` = forget the session.
-fn media_worker() -> Sender<Option<Action>> {
+/// One at a time and in order, off the runtime (players can be slow).
+fn media_worker() -> Sender<Action> {
     let (tx, rx) = channel();
-    thread::spawn(move || {
-        for a in rx {
-            match a {
-                Some(a) => media::apply(a),
-                None => media::forget(),
-            }
-        }
-    });
+    thread::spawn(move || rx.into_iter().for_each(media::apply));
     tx
 }
 
@@ -123,20 +125,59 @@ struct Hub {
     /// Lives while the earbuds are connected; the sender carries the controls to write.
     session: Option<(UnboundedSender<(Control, u8)>, JoinHandle<()>)>,
     auto_pause: AutoPause,
-    media: Sender<Option<Action>>,
+    media: Sender<Action>,
     was_active: bool,
+    connection: Connection,
+    case_watch: CaseWatch,
+    levels: Levels,
+    low_battery: LowBattery,
 }
 
 impl Hub {
+    /// `heard` = the broadcast just handled, if it was one.
+    fn alerts(&mut self, heard: Option<Broadcast>, emit: &dyn Fn(News)) {
+        let options = self.state.options;
+        if let Some(b) = heard
+            && self.case_watch.see(&b, Instant::now())
+        {
+            debug("link", format!("case opened: {b:?}"));
+            if options.is(Toggle::CaseCard) {
+                emit(News::CaseOpened);
+            }
+        }
+        if let Some(low) = self.state.battery.and_then(|b| self.low_battery.see(b)) {
+            debug("link", format!("low battery: {low:?}"));
+            if options.is(Toggle::LowBattery) {
+                emit(News::LowBattery(low));
+            }
+        }
+    }
+
+    /// The case's last level: back from the last run, or kept for the next one.
+    fn recall_case(&mut self) -> bool {
+        let Some(address) = self.state.address else { return false };
+        if let Some(c) = self.state.last_case {
+            self.save(Prefs { case: Some((address, c.level)), ..self.prefs });
+            return false;
+        }
+        self.state.last_case = self.prefs.case.filter(|c| c.0 == address).map(|(_, level)| Cell { level, charging: false });
+        self.state.last_case.is_some()
+    }
+
     /// `true` when the state changed.
-    fn handle(&mut self, e: Event) -> bool {
+    fn handle(&mut self, mut e: Event) -> bool {
         // leftovers of a session that was just cut
         if !self.state.connected && matches!(e, Event::Channel(_) | Event::Aap(_)) {
             return false;
         }
+        if let Event::Broadcast(Some(b)) = &mut e {
+            b.battery = self.levels.steady(b.battery, Instant::now());
+        }
         let address = self.state.address;
         let was_connected = self.state.connected;
+        let connection = self.connection.see(&e);
         let mut changed = self.state.apply(e);
+        changed |= self.recall_case();
 
         // else the rain would go on, out loud, on the PC's speakers
         if was_connected && !self.state.connected && self.state.background.on {
@@ -155,16 +196,26 @@ impl Hub {
             self.session = Some((tx, tokio::spawn(sessions(address, rx, self.events.clone()))));
         }
 
+        let options = self.state.options;
+        if connection == Some(false) && options.is(Toggle::PauseOnDisconnect) {
+            debug("link", "disconnected: pause");
+            let _ = self.media.send(Action::Pause);
+            let _ = self.media.send(Action::Forget);
+        }
+        if let (Some(true), true, Some(address)) = (connection, options.is(Toggle::ConnectVolume), self.state.address) {
+            thread::spawn(move || debug("link", format!("volume: {:?}", audio::set_volume(address, options.connect_volume))));
+        }
+
         // what plays elsewhere is none of the app's business
-        let active = self.state.connected && self.state.auto_pause;
+        let active = self.state.connected && options.is(Toggle::AutoPause);
         if active {
-            if let Some(a) = self.state.in_ear.and_then(|e| self.auto_pause.decide(e)) {
+            if let Some(a) = self.state.in_ear.and_then(|e| self.auto_pause.decide(e, Instant::now())) {
                 debug("link", format!("{a:?}"));
-                let _ = self.media.send(Some(a));
+                let _ = self.media.send(a);
             }
         } else if self.was_active {
             self.auto_pause = AutoPause::new();
-            let _ = self.media.send(None);
+            let _ = self.media.send(Action::Forget);
         }
         self.was_active = active;
         changed
@@ -201,9 +252,9 @@ impl Hub {
                 let _ = self.session.as_ref()?.0.send((control, value));
                 Some(Event::Aap(AapEvent::Control(control, value)))
             }
-            Command::AutoPause(on) => {
-                self.save(Prefs { auto_pause: on, ..self.prefs });
-                Some(Event::AutoPause(on))
+            Command::Options(options) => {
+                self.save(Prefs { options, ..self.prefs });
+                Some(Event::Options(options))
             }
             Command::Background(b) => {
                 self.player.set(b);

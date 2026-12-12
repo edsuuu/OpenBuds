@@ -3,7 +3,7 @@
 
 use tiny_skia::{IntSize, Pixmap};
 
-use crate::device::{Background, Battery, Cell, Channel, Control, DeviceState, Info, NoiseMode, OFF, ON, Reason, Sound};
+use crate::device::{Background, Battery, Cell, Channel, Control, DeviceState, Info, NoiseMode, OFF, ON, Options, Reason, Sound, Toggle};
 use crate::i18n::t;
 use crate::render::fonts::Fonts;
 use crate::render::set_light;
@@ -54,8 +54,9 @@ fn open_state() -> DeviceState {
             serial: "SN0000DEMO".into(),
             firmware: "8A000".into(),
         }),
-        auto_pause: true,
+        options: Options::default().with(Toggle::AutoPause, true),
         call_mode: Some(true),
+        last_case: None,
         background: Background::default(),
     }
 }
@@ -79,6 +80,8 @@ pub fn run(dir: &str, s: f32) {
         ..open.clone()
     };
     let disconnected = DeviceState { connected: false, channel: Channel::Idle, ..no_channel.clone() };
+    let in_case = Battery { left: cell(90, true), right: cell(20, false), case: cell(60, false) };
+    let opened = DeviceState { battery: Some(in_case), ..disconnected.clone() };
     let searching = DeviceState::default();
     let mut adaptive = open.clone();
     adaptive.controls.insert(Control::Mode, NoiseMode::Adaptive.value());
@@ -109,7 +112,10 @@ pub fn run(dir: &str, s: f32) {
         ("controls_end", &open, &installed, Tab::Controls, END),
         ("controls_no_channel", &no_channel, &installed, Tab::Controls, 0.0),
         ("settings", &open, &installed, Tab::Settings, 0.0),
-        ("settings_mid", &open, &installed, Tab::Settings, 250.0),
+        ("settings_mid", &open, &installed, Tab::Settings, 400.0),
+        ("settings_mid_2", &open, &installed, Tab::Settings, 800.0),
+        ("popup", &opened, &installed, Tab::Sound, 0.0),
+        ("popup_connected", &no_channel, &installed, Tab::Sound, 0.0),
         ("settings_end", &open, &new_version, Tab::Settings, END),
         ("settings_no_channel", &no_channel, &portable, Tab::Settings, 0.0),
         ("settings_not_installed", &no_channel, &portable, Tab::Settings, END),
@@ -121,6 +127,7 @@ pub fn run(dir: &str, s: f32) {
         u.app = app.clone();
         u.preview(tab);
         u.windowed = name.starts_with("window");
+        u.popup = name.starts_with("popup");
         let (w, h) = u.size();
         let mut pm = Pixmap::new((w * s).round() as u32, (h * s).round() as u32).unwrap();
         // the controls learn their new "on" state while drawing

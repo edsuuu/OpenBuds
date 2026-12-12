@@ -1,5 +1,6 @@
 //! Pauses what is playing when an earbud leaves the ear and resumes it when one is back.
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession as Session, GlobalSystemMediaTransportControlsSessionManager as Manager,
@@ -12,13 +13,20 @@ use crate::device::debug;
 pub enum Action {
     Pause,
     Play,
+    /// Never resume what was paused until now.
+    Forget,
 }
+
+/// Both out for longer than this: the wearer is done, so nothing resumes.
+const GONE: Duration = Duration::from_secs(60);
 
 /// Which way the number of earbuds in the ears went; what is really playing is up to [`apply`].
 #[derive(Default)]
 pub struct AutoPause {
     worn: Option<usize>,
     paused: bool,
+    /// Since when none is worn.
+    out: Option<Instant>,
 }
 
 impl AutoPause {
@@ -26,14 +34,16 @@ impl AutoPause {
         AutoPause::default()
     }
 
-    pub fn decide(&mut self, in_ear: [bool; 2]) -> Option<Action> {
+    pub fn decide(&mut self, in_ear: [bool; 2], now: Instant) -> Option<Action> {
         let worn = in_ear.into_iter().filter(|e| *e).count();
         let before = self.worn.replace(worn)?;
+        let gone = worn > 0 && self.out.is_some_and(|t| now - t > GONE);
+        self.out = if worn > 0 { None } else { self.out.or(Some(now)) };
         if worn < before {
             self.paused = true;
             Some(Action::Pause)
         } else if worn > before && std::mem::take(&mut self.paused) {
-            Some(Action::Play)
+            Some(if gone { Action::Forget } else { Action::Play })
         } else {
             None
         }
@@ -50,11 +60,6 @@ pub fn apply(a: Action) {
     }
 }
 
-/// Never resume what was paused until now.
-pub fn forget() {
-    *PAUSED.lock().unwrap() = None;
-}
-
 fn run(a: Action) -> windows::core::Result<()> {
     let is = |s: &Session, status| s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).is_ok_and(|s| s == status);
     let mut paused = PAUSED.lock().unwrap();
@@ -68,6 +73,7 @@ fn run(a: Action) -> windows::core::Result<()> {
                 *paused = Some(s);
             }
         }
+        Action::Forget => *paused = None,
         Action::Play => {
             if let Some(s) = paused.take()
                 && is(&s, Status::Paused)

@@ -16,11 +16,16 @@ use crate::device::{
 };
 
 /// The manufacturer data after the company id; `None` = another kind of message or another model.
+///
+/// Byte 5 = status: 0x02 and 0x08 an earbud worn, 0x04 both in the case, 0x10 one in the case, 0x20
+/// the sender is the left one, 0x40 the sender is in the case. Byte 8 = lid: 0x08 closed, 0x07 a
+/// counter; inferred from recordings of other models. With the sender out of the case it says
+/// nothing of the lid (0x11 was heard with both worn).
 pub fn parse(data: &[u8]) -> Option<Broadcast> {
     if data.len() != BLE_PAYLOAD_LEN || data[..2] != BLE_PREFIX || data[2] != 0x01 || data[3..5] != PRODUCT_ID.to_le_bytes() {
         return None;
     }
-    let (status, buds, rest) = (data[5], data[6], data[7]);
+    let (status, buds, rest, lid) = (data[5], data[6], data[7], data[8]);
     // a nibble is tens of percent; 15 = absent
     let cell = |nibble: u8, charging_bit: u8| {
         (nibble <= 10).then(|| Cell { level: nibble * 10, charging: (rest >> 4) & charging_bit != 0 })
@@ -30,7 +35,8 @@ pub fn parse(data: &[u8]) -> Option<Broadcast> {
     Some(Broadcast {
         battery: Battery { left, right, case: cell(rest & 0x0F, 4) },
         in_ear: [status & 0x02 != 0, status & 0x08 != 0],
-        both_in_case: status & 0x04 != 0,
+        in_case: if status & 0x04 != 0 { 2 } else { (status >> 4) & 1 },
+        lid_open: (status & 0x40 != 0).then_some(lid & 0x08 == 0),
     })
 }
 
@@ -70,6 +76,8 @@ pub fn watch(emit: impl Fn(Option<Broadcast>) + Send + Sync + 'static) -> Option
                 && let Some(b) = parse(&data)
             {
                 *heard.lock().unwrap() = Some(Instant::now());
+                let [status, buds, rest, lid] = [5, 6, 7, 8].map(|k| data[k]);
+                debug("ble", format!("status {status:08b} buds {buds:02x} case {rest:02x} lid {lid:08b} = in case {} lid open {:?}", b.in_case, b.lid_open));
                 near(Some(b));
             }
         }

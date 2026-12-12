@@ -2,17 +2,20 @@
 //! is found. Immediate mode: every frame draws everything and records where each clickable thing
 //! is. Coordinates are logical px of the panel.
 
+mod card;
 mod page;
 mod wide;
 mod rows;
 mod widgets;
+
+pub use widgets::battery_text;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use tiny_skia::{Color, FillRule, Mask, Pixmap, Shader};
 
-use crate::device::{Background, Command, Control, DeviceState, NoiseMode, OFF, ON, Sound};
+use crate::device::{Background, Command, Control, DeviceState, NoiseMode, OFF, ON, Options, Sound, Toggle};
 use crate::render::fonts::Fonts;
 use crate::render::painter::{Glass, Painter};
 use crate::render::{color, shapes, theme};
@@ -30,6 +33,8 @@ const RADIUS: f32 = 22.0;
 /// The normal window: the menu on its left side, and all of it.
 const SIDE: f32 = 208.0;
 const WINDOW: (f32, f32) = (940.0, 640.0);
+/// The card shown when the case opens.
+const CARD: (f32, f32) = (320.0, 236.0);
 /// "Connecting…" gives up after this long without an answer.
 const PENDING: Duration = Duration::from_secs(12);
 
@@ -45,6 +50,7 @@ pub enum Tab {
 enum Level {
     Control(Control),
     Background,
+    Connect,
 }
 
 /// What a click does; also the key of the control's hover/press animation.
@@ -60,7 +66,7 @@ enum Action {
     Toggle(Control),
     Choose(Control, u8),
     Slider(Level),
-    AutoPause,
+    Option(Toggle),
     CallMode,
     Background,
     Sound(Sound),
@@ -106,6 +112,8 @@ pub struct AppView {
     /// This copy may replace itself.
     pub can_update: bool,
     pub update: update::Status,
+    /// Another program already uses the shortcut.
+    pub hotkey_taken: bool,
 }
 
 struct Target {
@@ -133,6 +141,8 @@ pub struct Ui {
     pub tip_on_top: bool,
     /// Shown as a normal window, with its buttons, instead of coming out of the tray.
     pub windowed: bool,
+    /// Only the card shown when the case opens.
+    pub popup: bool,
     tab: Tab,
     /// Asked to connect (`true`) or disconnect, and when: shown until it happens.
     pending: Option<(bool, Instant)>,
@@ -171,6 +181,7 @@ impl Ui {
             app_request: None,
             tip_on_top: false,
             windowed: false,
+            popup: false,
             tab: Tab::Sound,
             pending: None,
             pointer: None,
@@ -189,7 +200,13 @@ impl Ui {
 
     /// What `draw` needs, in logical px.
     pub fn size(&self) -> (f32, f32) {
-        if self.windowed { WINDOW } else { (WIDTH, HEIGHT + GAP) }
+        if self.popup {
+            CARD
+        } else if self.windowed {
+            WINDOW
+        } else {
+            (WIDTH, HEIGHT + GAP)
+        }
     }
 
     pub fn update(&mut self, state: DeviceState) {
@@ -206,9 +223,18 @@ impl Ui {
         }
     }
 
-    /// Background sounds are on.
-    pub fn playing(&self) -> bool {
-        self.state.background.on
+    pub fn state(&self) -> &DeviceState {
+        &self.state
+    }
+
+    /// Asked to connect (`true`) or disconnect, here or elsewhere: shown until it happens.
+    pub fn asked(&mut self, connect: bool) {
+        self.pending = Some((connect, Instant::now()));
+    }
+
+    /// The tray's menu.
+    pub fn choose_mode(&mut self, m: NoiseMode) -> Option<Command> {
+        if self.state.controllable() { self.act(Action::Mode(m)) } else { None }
     }
 
     /// When the panel opens: back at the top.
@@ -288,6 +314,7 @@ impl Ui {
             return vec![match level {
                 Level::Control(c) => Command::Set(c, value),
                 Level::Background => Command::Background(self.state.background),
+                Level::Connect => Command::Options(self.state.options),
             }];
         }
         match pressed {
@@ -309,6 +336,7 @@ impl Ui {
                 self.state.controls.insert(c, value);
             }
             Level::Background => self.state.background.volume = value,
+            Level::Connect => self.state.options.connect_volume = value,
         }
     }
 
@@ -338,7 +366,7 @@ impl Ui {
         match a {
             Action::Connection => {
                 let on = !self.state.connected;
-                self.pending = Some((on, Instant::now()));
+                self.asked(on);
                 Some(if on { Command::Connect } else { Command::Disconnect })
             }
             Action::Tab(tab) => {
@@ -367,9 +395,10 @@ impl Ui {
             }
             Action::Choose(c, value) => self.set(c, value),
             Action::Slider(_) => None,
-            Action::AutoPause => {
-                self.state.auto_pause = !self.state.auto_pause;
-                Some(Command::AutoPause(self.state.auto_pause))
+            Action::Option(t) => {
+                let options: Options = self.state.options;
+                self.state.options = options.with(t, !options.is(t));
+                Some(Command::Options(self.state.options))
             }
             // the switch waits for Windows: a declined prompt changes nothing, so nothing would
             // come to put it back
@@ -418,12 +447,20 @@ impl Ui {
     pub fn draw(&mut self, pm: &mut Pixmap, scale: f32, fonts: &Fonts) {
         pm.fill(Color::TRANSPARENT);
         self.targets.clear();
-        let (w, h, r) = if self.windowed { (WINDOW.0, WINDOW.1, 10.0) } else { (WIDTH, HEIGHT, RADIUS) };
+        let (w, h, r) = match (self.popup, self.windowed) {
+            (true, _) => (CARD.0, CARD.1, RADIUS),
+            (_, true) => (WINDOW.0, WINDOW.1, 10.0),
+            _ => (WIDTH, HEIGHT, RADIUS),
+        };
         let outline = shapes::rounded_rect(0.0, 0.0, w, h, r);
         let dy = if self.tip_on_top { GAP } else { 0.0 };
         let mut p = Painter { pm, scale, dx: 0.0, dy, alpha: 1.0, fonts };
         p.fill(&outline, Shader::SolidColor(color(theme().panel, 1.0)));
-        if self.windowed { self.draw_window(&mut p) } else { self.draw_page(&mut p) }
+        match (self.popup, self.windowed) {
+            (true, _) => self.draw_card(&mut p),
+            (_, true) => self.draw_window(&mut p),
+            _ => self.draw_page(&mut p),
+        }
         p.stroke(&shapes::rounded_rect(0.5, 0.5, w - 1.0, h - 1.0, r - 0.5), Shader::SolidColor(color(theme().separator.0, theme().separator.1)), 1.0);
         // clips the content at the rounded bottom
         if let Some(mut m) = Mask::new(p.pm.width(), p.pm.height()) {
@@ -443,7 +480,7 @@ mod tests {
         let (fonts, mut pm) = (Fonts::load(), Pixmap::new(WINDOW.0 as u32, (HEIGHT + GAP) as u32).unwrap());
         let mut sent = vec![];
         for tab in [Tab::Sound, Tab::Controls, Tab::Settings] {
-            for screen in 0..4 {
+            for screen in 0..6 {
                 let mut spots = vec![(0.0, 0.0)];
                 let mut k = 0;
                 while k < spots.len() {
@@ -479,7 +516,9 @@ mod tests {
             };
             let sent = click_everything(&state, windowed);
             assert!(!sent.iter().any(|c| matches!(c, Command::Set(..))), "{sent:?}");
-            let mut expected = vec![Command::Disconnect, Command::AutoPause(true)];
+            let options = Options::default();
+            let mut expected = vec![Command::Disconnect];
+            expected.extend(Toggle::ALL.map(|t| Command::Options(options.with(t, !options.is(t)))));
             if cfg!(windows) {
                 expected.push(Command::CallMode(false));
             }
@@ -491,6 +530,36 @@ mod tests {
             let sent = click_everything(&DeviceState::default(), windowed);
             assert!(!sent.is_empty() && sent.iter().all(|c| matches!(c, Command::Background(_))), "{sent:?}");
         }
+    }
+
+    #[test]
+    fn the_card_connects_disconnects_and_closes() {
+        let (fonts, mut pm) = (Fonts::load(), Pixmap::new(CARD.0 as u32, CARD.1 as u32).unwrap());
+        for (connected, command) in [(false, Command::Connect), (true, Command::Disconnect)] {
+            let mut u = Ui::new();
+            u.popup = true;
+            u.update(DeviceState { address: Some(1), connected, ..Default::default() });
+            u.draw(&mut pm, 1.0, &fonts);
+            let mut click = |a: Action| {
+                let t = u.targets.iter().find(|t| t.action == a).unwrap();
+                u.pointer_moved(t.x + t.w / 2.0, t.y + t.h / 2.0);
+                u.press();
+                (u.release(), u.app_request.take())
+            };
+            assert_eq!(click(Action::Connection), (vec![command], None));
+            assert_eq!(click(Action::Close), (vec![], Some(AppRequest::Close)));
+            assert_eq!(u.targets.len(), 2);
+        }
+    }
+
+    #[test]
+    fn the_connection_volume_is_set_only_while_it_is_used() {
+        let set = |on| {
+            let options = Options::default().with(Toggle::ConnectVolume, on);
+            let sent = click_everything(&DeviceState { address: Some(1), options, ..Default::default() }, false);
+            sent.iter().any(|c| matches!(c, Command::Options(o) if o.connect_volume != options.connect_volume || *o == options))
+        };
+        assert!(set(true) && !set(false));
     }
 
     #[test]

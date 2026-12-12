@@ -48,12 +48,18 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::device::{Battery, Cell, Sound};
+    use std::time::{Duration, Instant};
+
+    use super::device::{Battery, Cell, Options, Sound, Toggle};
     use super::system::media::{Action, AutoPause};
     use super::system::{ble, paired, prefs};
 
     fn payload(status: u8, buds: u8, rest: u8) -> Vec<u8> {
-        let mut p = vec![0x07, 0x19, 0x01, 0x27, 0x20, status, buds, rest];
+        payload_with_lid(status, buds, rest, 0)
+    }
+
+    fn payload_with_lid(status: u8, buds: u8, rest: u8, lid: u8) -> Vec<u8> {
+        let mut p = vec![0x07, 0x19, 0x01, 0x27, 0x20, status, buds, rest, lid];
         p.resize(27, 0);
         p
     }
@@ -67,11 +73,11 @@ mod tests {
         // left is first: low nibble, charging bit 1
         let b = ble::parse(&payload(0x20 | 0x02, 0x9A, 0x15)).unwrap();
         assert_eq!(b.battery, Battery { left: cell(100, true), right: cell(90, false), case: cell(50, false) });
-        assert_eq!((b.in_ear, b.both_in_case), ([true, false], false));
+        assert_eq!((b.in_ear, b.in_case), ([true, false], 0));
         // right is first
         let b = ble::parse(&payload(0x04, 0x9A, 0x65)).unwrap();
         assert_eq!(b.battery, Battery { left: cell(90, true), right: cell(100, false), case: cell(50, true) });
-        assert_eq!((b.in_ear, b.both_in_case), ([false, false], true));
+        assert_eq!((b.in_ear, b.in_case), ([false, false], 2));
         // absent parts
         let b = ble::parse(&payload(0x2A, 0xF7, 0x0F)).unwrap();
         assert_eq!(b.battery, Battery { left: cell(70, false), right: None, case: None });
@@ -79,7 +85,23 @@ mod tests {
         // heard from real ones, both worn (the encrypted tail is left out)
         let b = ble::parse(&payload(0x0B, 0xAA, 0x8F)).unwrap();
         assert_eq!(b.battery, Battery { left: cell(100, false), right: cell(100, false), case: None });
-        assert_eq!((b.in_ear, b.both_in_case), ([true, true], false));
+        assert_eq!((b.in_ear, b.in_case), ([true, true], 0));
+    }
+
+    #[test]
+    fn the_lid_is_only_read_from_inside_the_case() {
+        let read = |status, lid| ble::parse(&payload_with_lid(status, 0x99, 0x18, lid)).map(|b| (b.in_case, b.lid_open)).unwrap();
+        // both in the case, from the right and from the left one
+        assert_eq!(read(0x55, 0x31), (2, Some(true)));
+        assert_eq!(read(0x75, 0x31), (2, Some(true)));
+        assert_eq!(read(0x55, 0x39), (2, Some(false)));
+        assert_eq!(read(0x55, 0x38), (2, Some(false)));
+        // one out: the one inside knows, the other does not
+        assert_eq!(read(0x51, 0x31), (1, Some(true)));
+        assert_eq!(read(0x71, 0x38), (1, Some(false)));
+        assert_eq!(read(0x31, 0x01), (1, None));
+        // heard from real ones, both worn
+        assert_eq!(read(0x0B, 0x11), (0, None));
     }
 
     #[test]
@@ -97,17 +119,25 @@ mod tests {
 
     #[test]
     fn auto_pause_resumes_only_after_a_pause() {
-        let mut a = AutoPause::new();
-        assert_eq!(a.decide([false, false]), None);
-        assert_eq!(a.decide([true, false]), None);
-        assert_eq!(a.decide([true, true]), None);
-        assert_eq!(a.decide([false, true]), Some(Action::Pause));
-        assert_eq!(a.decide([true, false]), None);
-        assert_eq!(a.decide([true, true]), Some(Action::Play));
-        assert_eq!(a.decide([true, false]), Some(Action::Pause));
-        assert_eq!(a.decide([false, false]), Some(Action::Pause));
-        assert_eq!(a.decide([false, true]), Some(Action::Play));
-        assert_eq!(a.decide([true, true]), None);
+        let (mut a, start) = (AutoPause::new(), Instant::now());
+        let mut at = |second, in_ear| a.decide(in_ear, start + Duration::from_secs(second));
+        assert_eq!(at(0, [false, false]), None);
+        assert_eq!(at(1, [true, false]), None);
+        assert_eq!(at(2, [true, true]), None);
+        assert_eq!(at(3, [false, true]), Some(Action::Pause));
+        assert_eq!(at(4, [true, false]), None);
+        // one out for long is still listening
+        assert_eq!(at(99, [true, true]), Some(Action::Play));
+        assert_eq!(at(100, [true, false]), Some(Action::Pause));
+        assert_eq!(at(101, [false, false]), Some(Action::Pause));
+        assert_eq!(at(161, [false, true]), Some(Action::Play));
+        assert_eq!(at(162, [true, true]), None);
+        // both out for more than a minute
+        assert_eq!(at(200, [false, false]), Some(Action::Pause));
+        assert_eq!(at(230, [false, false]), None);
+        assert_eq!(at(261, [true, true]), Some(Action::Forget));
+        assert_eq!(at(262, [true, false]), Some(Action::Pause));
+        assert_eq!(at(263, [true, true]), Some(Action::Play));
     }
 
     #[test]
@@ -120,11 +150,15 @@ mod tests {
     fn prefs_round_trip() {
         let path = std::env::temp_dir().join(format!("openbuds-test-{}", std::process::id())).join("prefs.toml");
         assert_eq!(prefs::load_from(&path), prefs::Prefs::default());
-        let p = prefs::Prefs { auto_pause: true, sound: Sound::DarkNoise, volume: 70 };
+        let mut options = Options::default().with(Toggle::Hotkey, true).with(Toggle::CaseCard, false);
+        options.connect_volume = 35;
+        let p = prefs::Prefs { options, sound: Sound::DarkNoise, volume: 70, case: Some((0x0011_2233_4455, 80)) };
         prefs::save_to(&path, &p).unwrap();
         assert_eq!(prefs::load_from(&path), p);
-        std::fs::write(&path, "auto_pause = true\nsound = \"x\"\nvolume = 900\n").unwrap();
-        assert_eq!(prefs::load_from(&path), prefs::Prefs { auto_pause: true, sound: Sound::Rain, volume: 100 });
+        // the file of an older version, and wrong values
+        std::fs::write(&path, "auto_pause = true\nsound = \"x\"\nvolume = 900\ncase = 50\n").unwrap();
+        let options = Options::default().with(Toggle::AutoPause, true);
+        assert_eq!(prefs::load_from(&path), prefs::Prefs { options, volume: 100, ..Default::default() });
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

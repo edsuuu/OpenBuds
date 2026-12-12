@@ -1,8 +1,9 @@
-//! Connects and disconnects the earbuds' audio, as the Windows sound settings do.
+//! Connects and disconnects the earbuds' audio, as the Windows sound settings do, and sets their volume.
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_ContainerId;
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
     DEVICE_STATE, DEVICE_STATE_ACTIVE, DEVICE_STATE_UNPLUGGED, IDeviceTopology, IMMDevice, IMMDeviceEnumerator,
-    MMDeviceEnumerator, eAll,
+    MMDeviceEnumerator, eAll, eRender,
 };
 use windows::Win32::Media::KernelStreaming::{IKsControl, KSIDENTIFIER, KSIDENTIFIER_0, KSIDENTIFIER_0_0, KSPROPERTY_TYPE_GET};
 use windows::Win32::System::Com::StructuredStorage::PropVariantToGUID;
@@ -32,6 +33,32 @@ pub fn set_connected(address: u64, connect: bool) -> std::result::Result<(), Str
         }
     }
     result
+}
+
+/// Sets the volume of the earbuds' output (0-100). Blocks: it only shows up a while after they connect.
+pub fn set_volume(address: u64, level: u8) -> std::result::Result<(), String> {
+    let _com = Com::new(COINIT_MULTITHREADED);
+    for _ in 0..20 {
+        if let Some(v) = output(address).map_err(|e| e.to_string())? {
+            return unsafe { v.SetMasterVolumeLevelScalar(level as f32 / 100.0, std::ptr::null()) }.map_err(|e| e.to_string());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    Err("the output did not show up".into())
+}
+
+fn output(address: u64) -> Result<Option<IAudioEndpointVolume>> {
+    let address = address_hex(address);
+    unsafe {
+        let devices = enumerator()?.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+        for i in 0..devices.GetCount()? {
+            let device = devices.Item(i)?;
+            if filter_id(&device).is_ok_and(|id| id.contains(&address)) {
+                return device.Activate(CLSCTX_ALL, None).map(Some);
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// The Bluetooth driver filters behind the earbuds' sound and microphone (read only, for the probe).

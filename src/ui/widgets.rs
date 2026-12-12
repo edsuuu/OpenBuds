@@ -4,7 +4,8 @@
 use tiny_skia::{Color, Shader, Transform};
 
 use super::{Action, Ui};
-use crate::device::{Cell, NoiseMode, Sound};
+use crate::device::{Battery, Cell, NoiseMode, Sound};
+use crate::i18n::t;
 use crate::render::painter::Painter;
 use crate::render::{color, icons, shapes, theme};
 
@@ -54,6 +55,13 @@ pub(super) fn battery_level(p: &mut Painter, x: f32, y: f32, cell: Option<Cell>,
 /// The broadcast only says it in steps of 10%: "~".
 fn level_text(cell: Option<Cell>, exact: bool) -> String {
     cell.map_or("—".to_string(), |c| format!("{}{}%", if exact { "" } else { "~" }, c.level))
+}
+
+/// The parts that are known, in words: "Left ~90% · Right ~80%".
+pub fn battery_text(b: &Battery, exact: bool) -> String {
+    let parts = [("battery.left", b.left), ("battery.right", b.right), ("battery.case", b.case)];
+    let parts: Vec<_> = parts.into_iter().filter(|(_, c)| c.is_some()).map(|(key, c)| format!("{} {}", t(key), level_text(c, exact))).collect();
+    parts.join(" · ")
 }
 
 /// `battery_level` centered at `cx`, the label under it.

@@ -13,11 +13,13 @@ use winit::keyboard::{Key, NamedKey};
 use winit::monitor::MonitorHandle;
 use winit::window::{Window, WindowId, WindowLevel};
 
-use crate::device::{APP_NAME, Command, DeviceState};
+use crate::device::{APP_NAME, Battery, Command, DeviceState, NoiseMode, Toggle};
 use crate::i18n::t;
 use crate::link::Link;
+use crate::platform::hotkey::Hotkey;
 use crate::platform::surface::Surface;
 use crate::platform::{self, Anchor, instance, tray};
+use crate::popup::Popup;
 use crate::render;
 use crate::render::fonts::Fonts;
 use crate::render::genie::{genie, smooth};
@@ -33,6 +35,12 @@ pub enum AppEvent {
     /// The tray was not there yet: tries again.
     CreateTray,
     Device(DeviceState),
+    /// The tray's menu, or the shortcut.
+    ToggleConnection,
+    Mode(NoiseMode),
+    /// Shows the card.
+    CaseOpened,
+    LowBattery(Battery),
     /// Time to look for a new version.
     CheckVersion,
     Update(update::Status),
@@ -81,6 +89,8 @@ pub struct App {
     window: Option<Arc<Window>>,
     surface: Option<Surface>,
     tray: Option<tray::Handle>,
+    popup: Option<Popup>,
+    hotkey: Option<Hotkey>,
     phase: Phase,
     closed_at: Instant,
     scale: f32,
@@ -118,6 +128,8 @@ impl App {
             window: None,
             surface: None,
             tray: None,
+            popup: None,
+            hotkey: None,
             phase: Phase::Closed,
             closed_at: Instant::now().checked_sub(Duration::from_secs(1)).unwrap_or_else(Instant::now),
             scale: 1.0,
@@ -188,7 +200,10 @@ impl App {
     }
 
     /// Shows the window; only as a normal one it is in the taskbar and lets others over it.
-    fn reveal(&self, window: &Window) {
+    fn reveal(&mut self, window: &Window) {
+        if let Some(p) = &mut self.popup {
+            p.hide();
+        }
         let windowed = self.ui.windowed;
         window.set_window_level(if windowed { WindowLevel::Normal } else { WindowLevel::AlwaysOnTop });
         window.set_visible(true);
@@ -269,9 +284,41 @@ impl App {
         surface.present(&self.warped, w as u32, h as u32, self.pos.0, self.pos.1, self.ui.windowed);
     }
 
-    fn send(&self, commands: Vec<Command>) {
+    fn send(&mut self, commands: impl IntoIterator<Item = Command>) {
         for c in commands {
+            if let Command::Connect | Command::Disconnect = c {
+                let connect = c == Command::Connect;
+                self.ui.asked(connect);
+                if let Some(p) = &mut self.popup {
+                    p.asked(connect);
+                }
+                self.dirty = true;
+            }
             self.link.send(c);
+        }
+        self.sync_tray();
+    }
+
+    fn sync_tray(&mut self) {
+        if let Some(t) = &mut self.tray {
+            t.sync(tray::View::new(self.ui.state(), self.ui.connection_key()));
+        }
+    }
+
+    /// Takes or gives back the global shortcut, as the option says.
+    fn sync_hotkey(&mut self) {
+        let options = self.ui.state().options;
+        match (options.is(Toggle::Hotkey), self.hotkey.is_some()) {
+            (true, false) => {
+                let proxy = self.proxy.clone();
+                self.hotkey = Hotkey::register(move || _ = proxy.send_event(AppEvent::ToggleConnection));
+                self.ui.app.hotkey_taken = self.hotkey.is_none();
+                if self.hotkey.is_none() {
+                    self.send([Command::Options(options.with(Toggle::Hotkey, false))]);
+                }
+            }
+            (false, true) => self.hotkey = None,
+            _ => {}
         }
     }
 
@@ -285,11 +332,12 @@ impl App {
                 let _ = proxy.send_event(AppEvent::CreateTray);
             });
         }
+        self.sync_tray();
     }
 
-    /// Takes the icon away and lets the next copy in, right before it starts.
+    /// Takes the icon away, frees the shortcut and lets the next copy in, right before it starts.
     fn make_way(&mut self) {
-        self.tray = None;
+        (self.tray, self.hotkey) = (None, None);
         instance::release();
     }
 
@@ -348,8 +396,9 @@ impl ApplicationHandler<AppEvent> for App {
             attrs.with_transparent(true).with_x11_window_type(vec![WindowType::Utility])
         };
         let window = Arc::new(el.create_window(attrs).unwrap_or_else(|e| panic!("{}: {e}", t("error.window"))));
-        self.surface = Some(Surface::new(window.clone()));
+        self.surface = Some(Surface::new(window.clone(), false));
         self.window = Some(window);
+        self.popup = Popup::new(el);
         self.create_tray();
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
@@ -365,14 +414,45 @@ impl ApplicationHandler<AppEvent> for App {
     fn user_event(&mut self, el: &ActiveEventLoop, ev: AppEvent) {
         match ev {
             AppEvent::Device(state) => {
+                if let Some(p) = &mut self.popup {
+                    p.update(state.clone());
+                }
                 self.ui.update(state);
                 self.dirty = true;
+                self.sync_tray();
+                self.sync_hotkey();
+            }
+            AppEvent::ToggleConnection => {
+                let s = self.ui.state();
+                if s.address.is_some() {
+                    self.send([if s.connected { Command::Disconnect } else { Command::Connect }]);
+                }
+            }
+            AppEvent::Mode(m) => {
+                if let Some(t) = &mut self.tray {
+                    t.clicked();
+                }
+                let c = self.ui.choose_mode(m);
+                self.dirty = true;
+                self.send(c);
+            }
+            // the panel already shows all of it
+            AppEvent::CaseOpened => {
+                let panel = !matches!(self.phase, Phase::Closed) && !self.minimized();
+                if let (Some(p), false) = (&mut self.popup, panel) {
+                    p.show(el, &self.fonts);
+                }
+            }
+            AppEvent::LowBattery(b) => {
+                if let Some(tray) = &self.tray {
+                    tray.notify(&t("battery.low"), &ui::battery_text(&b, self.ui.state().battery_exact));
+                }
             }
             AppEvent::Quit => el.exit(),
             AppEvent::CreateTray => self.create_tray(),
             // a restart would cut the background sounds: then it only says there is a new version
             AppEvent::CheckVersion => {
-                check_version(self.proxy.clone(), update::auto() && update::can_install() && !self.ui.playing())
+                check_version(self.proxy.clone(), update::auto() && update::can_install() && !self.ui.state().background.on)
             }
             AppEvent::Update(s) => {
                 self.ui.app.update = s;
@@ -404,7 +484,13 @@ impl ApplicationHandler<AppEvent> for App {
         }
     }
 
-    fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, ev: WindowEvent) {
+    fn window_event(&mut self, _: &ActiveEventLoop, id: WindowId, ev: WindowEvent) {
+        if let Some(p) = &mut self.popup
+            && p.id() == id
+        {
+            let c = p.event(&ev);
+            return self.send(c);
+        }
         match ev {
             WindowEvent::Focused(false) if !self.pinned && !self.ui.windowed => self.close(),
             WindowEvent::CloseRequested => self.close(),
@@ -457,15 +543,26 @@ impl ApplicationHandler<AppEvent> for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        let popup = self.popup.as_mut().and_then(|p| p.tick(&self.fonts));
+        let next = self.tick().into_iter().chain(popup).min();
+        el.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+    }
+}
+
+impl App {
+    fn minimized(&self) -> bool {
+        self.ui.windowed && self.window.as_ref().is_some_and(|w| w.is_minimized() == Some(true))
+    }
+
+    /// Draws the panel's frame when it is due; returns when the next one is.
+    fn tick(&mut self) -> Option<Instant> {
         if matches!(self.phase, Phase::Closed) {
-            el.set_control_flow(ControlFlow::Wait);
-            return;
+            return None;
         }
         let now = Instant::now();
         // at the screen's beat: a 14 ms timer on a 60 Hz screen showed some frames twice and skipped others
         if now < self.next_frame {
-            el.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
-            return;
+            return Some(self.next_frame);
         }
         let on_beat = now - self.next_frame < self.period;
         self.next_frame = if on_beat { self.next_frame + self.period } else { now + self.period };
@@ -480,7 +577,7 @@ impl ApplicationHandler<AppEvent> for App {
         self.last_step = now;
         let moving = self.ui.step(dt);
         let animating = matches!(self.phase, Phase::Opening(_) | Phase::Closing(_));
-        let minimized = self.ui.windowed && self.window.as_ref().is_some_and(|w| w.is_minimized() == Some(true));
+        let minimized = self.minimized();
         if !minimized && (animating || moving || self.dirty) {
             let ui = moving || self.dirty;
             self.dirty = false;
@@ -500,6 +597,6 @@ impl ApplicationHandler<AppEvent> for App {
             _ => {}
         }
         let busy = !minimized && (animating || moving || self.dirty);
-        el.set_control_flow(if busy { ControlFlow::WaitUntil(self.next_frame) } else { ControlFlow::Wait });
+        busy.then_some(self.next_frame)
     }
 }

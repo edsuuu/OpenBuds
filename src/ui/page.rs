@@ -6,7 +6,7 @@ use tiny_skia::Shader;
 use super::rows::Row;
 use super::widgets::{battery, mode_icon, section_title};
 use super::{Action, HEIGHT, Install, Level, Tab, Ui, WIDTH};
-use crate::device::{Channel, Control, DEFAULT_NAME, DeviceState, NoiseMode};
+use crate::device::{Channel, Control, DEFAULT_NAME, DeviceState, NoiseMode, Toggle};
 use crate::i18n::{t, tf};
 use crate::render::painter::Painter;
 use crate::render::{color, icons, shapes, theme};
@@ -84,29 +84,35 @@ impl Ui {
         p.text_fit(cx, 235.0, &t("searching.hint"), 10.5, WIDTH - 32.0, false, color(theme().text2, 1.0), 0.5);
     }
 
-    fn header(&mut self, p: &mut Painter, state: &DeviceState) {
+    /// Name, earbuds, batteries and the connection button, in `self.w`.
+    pub(super) fn device(&mut self, p: &mut Painter, state: &DeviceState) {
+        let w = self.w;
         let name = if state.name.is_empty() { DEFAULT_NAME } else { &state.name };
-        p.text_fit(WIDTH / 2.0, 30.0, name, 16.0, WIDTH - 48.0, true, color(theme().text, 1.0), 0.5);
+        p.text_fit(w / 2.0, 30.0, name, 16.0, w - 96.0, true, color(theme().text, 1.0), 0.5);
         let status = t(if state.connected { "device.connected" } else { "device.disconnected" });
-        p.text(WIDTH / 2.0, 48.0, &status, 10.5, false, color(theme().text2, 1.0), 0.5);
+        p.text(w / 2.0, 48.0, &status, 10.5, false, color(theme().text2, 1.0), 0.5);
 
         // the earbuds and the case, each over its battery (known without a connection too, from the broadcast)
-        p.pair(130.0, 95.0, 1.4);
-        p.case(284.0, 104.0, 1.4);
+        let x = (w - WIDTH) / 2.0;
+        p.pair(x + 130.0, 95.0, 1.4);
+        p.case(x + 284.0, 104.0, 1.4);
         let b = state.battery.unwrap_or_default();
-        for (cx, label, cell) in [(88.0, "battery.left", b.left), (172.0, "battery.right", b.right), (284.0, "battery.case", b.case)] {
-            battery(p, cx, 147.0, &t(label), cell, state.battery_exact);
+        for (cx, label, cell) in [(88.0, "battery.left", b.left), (172.0, "battery.right", b.right), (284.0, "battery.case", state.case())] {
+            battery(p, x + cx, 147.0, &t(label), cell, state.battery_exact);
         }
 
         let (a, y) = (Action::Connection, 182.0);
-        self.target(p, 16.0, y, WIDTH - 32.0, 36.0, a);
+        self.target(p, 16.0, y, w - 32.0, 36.0, a);
         let mut g = self.glass(a);
         g.on = self.active(a, !state.connected);
-        p.glass(16.0, y, WIDTH - 32.0, 36.0, 12.0, g);
+        p.glass(16.0, y, w - 32.0, 36.0, 12.0, g);
         let key = self.connection_key();
         let c = if state.connected { theme().blue } else { 0xFFFFFF };
-        p.text(WIDTH / 2.0, y + 22.5, &t(key), 12.0, true, color(c, 1.0), 0.5);
+        p.text(w / 2.0, y + 22.5, &t(key), 12.0, true, color(c, 1.0), 0.5);
+    }
 
+    fn header(&mut self, p: &mut Painter, state: &DeviceState) {
+        self.device(p, state);
         let items = TABS.map(|(tab, ..)| (Action::Tab(tab), self.tab == tab));
         self.segmented(p, 16.0, 230.0, WIDTH - 32.0, 32.0, &items, true, |p, k, cx, cy, c| {
             let label = t(TABS[k].1);
@@ -117,7 +123,7 @@ impl Ui {
     }
 
     /// What the connection button says.
-    pub(super) fn connection_key(&self) -> &'static str {
+    pub fn connection_key(&self) -> &'static str {
         match (self.pending, self.state.connected) {
             (Some((true, _)), _) => "device.connecting",
             (Some((false, _)), _) => "device.disconnecting",
@@ -209,12 +215,32 @@ impl Ui {
     }
 
     fn settings_tab(&mut self, p: &mut Painter, y: f32, state: &DeviceState) -> f32 {
-        let mut local = vec![Row::Switch { action: Action::AutoPause, key: "auto_pause", on: state.auto_pause, live: true }];
+        let options = state.options;
+        let option = |t: Toggle| Row::Switch { action: Action::Option(t), key: t.key(), on: options.is(t), live: true };
+        let mut local = vec![
+            option(Toggle::AutoPause),
+            option(Toggle::PauseOnDisconnect),
+            option(Toggle::ConnectVolume),
+            Row::Slider {
+                level: Level::Connect,
+                key: "connect_volume",
+                value: Some(options.connect_volume),
+                text: None,
+                live: options.is(Toggle::ConnectVolume),
+            },
+        ];
         if cfg!(windows) {
             let on = state.call_mode;
             local.push(Row::Switch { action: Action::CallMode, key: "call_mode", on: on == Some(true), live: on.is_some() });
         }
         let y = self.card(p, y, Some("section.computer"), &local);
+        let mut hotkey = option(Toggle::Hotkey);
+        if let Row::Switch { key, .. } = &mut hotkey
+            && self.app.hotkey_taken
+        {
+            *key = "hotkey_taken";
+        }
+        let y = self.card(p, y, Some("section.notices"), &[option(Toggle::CaseCard), option(Toggle::LowBattery), hotkey]);
         let y = self.notice(p, y, state);
         let volume = state.get(Control::ToneVolume);
         let buds = [
