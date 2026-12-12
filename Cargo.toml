@@ -1,0 +1,40 @@
+[package]
+name = "openbuds"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Tray app for AirPods Pro 3 on Windows. Not affiliated with Apple."
+
+[dependencies]
+ab_glyph = "0.2"
+sys-locale = "0.3"
+tiny-skia = "0.11"
+tokio = { version = "1", features = ["rt", "macros", "time", "sync", "net", "io-util"] }
+toml = "0.9"
+tray-icon = "0.26"
+winit = "0.30"
+windows = { version = "0.62", features = [
+    "Devices_Bluetooth", "Devices_Bluetooth_Advertisement", "Devices_Enumeration", "Foundation", "Foundation_Collections",
+    "Media_Control", "Storage_Streams",
+    "Win32_Devices_Bluetooth", "Win32_Devices_FunctionDiscovery", "Win32_Foundation", "Win32_Graphics_Gdi",
+    "Win32_Media_Audio", "Win32_Media_KernelStreaming", "Win32_Security", "Win32_System_Com",
+    "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Com_StructuredStorage", "Win32_System_Registry", "Win32_System_Threading",
+    "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging",
+] }
+
+# cada quadro é desenhado na CPU: sem otimizar ~900 ms, otimizado ~11 ms
+[profile.dev]
+opt-level = 3
+
+[profile.dev.package."*"]
+debug-assertions = false
+overflow-checks = false
+
+[profile.release]
+strip = true
+opt-level = 3
+lto = true
+
+[build-dependencies]
+winresource = "0.1"

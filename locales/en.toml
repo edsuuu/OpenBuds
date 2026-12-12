@@ -1,0 +1,126 @@
+# English, and the fallback for a key missing in another language.
+
+[app]
+open = "Open"
+quit = "Quit"
+version = "Version"
+install = "Install on this computer"
+installing = "Installing…"
+install_failed = "Could not install · try again"
+check = "Check for updates"
+checking = "Checking…"
+up_to_date = "This is the latest version"
+install_update = "Update to {version}"
+available = "Version {version} available"
+installing_update = "Updating to {version}…"
+update_failed = "Could not update · try again"
+disclaimer = "Independent open source app (MIT), not affiliated with Apple"
+
+[device]
+connected = "Connected"
+disconnected = "Disconnected"
+connect = "Connect to this PC"
+disconnect = "Disconnect from this PC"
+connecting = "Connecting…"
+disconnecting = "Disconnecting…"
+
+[searching]
+title = "Looking for AirPods Pro 3…"
+hint = "Pair them in the system's Bluetooth settings"
+
+[battery]
+left = "Left"
+right = "Right"
+case = "Case"
+
+[tab]
+sound = "Sound"
+controls = "Controls"
+settings = "Settings"
+
+# why the earbuds' controls are disabled
+[channel]
+not_connected = "Connect the AirPods to this PC to change these settings."
+connecting = "Reading the AirPods' settings…"
+no_bridge = "Windows does not let normal apps change these settings, and the control bridge (WPods) is missing."
+busy = "Another app is controlling the AirPods. Close it to change these settings."
+failed = "The AirPods did not answer. The app keeps trying by itself."
+
+[section]
+noise = "Noise control"
+background = "Background sounds"
+stem = "Stem"
+swipe = "Volume on the stem"
+mic = "Microphone"
+computer = "On this computer"
+buds = "Earbuds"
+about = "About the earbuds"
+app = "App"
+
+[noise]
+off = "Off"
+transparency = "Transparency"
+adaptive = "Adaptive"
+anc = "ANC"
+
+[background]
+rain = "Rain"
+ocean = "Ocean"
+stream = "Stream"
+balanced_noise = "Balanced noise"
+bright_noise = "Bright noise"
+dark_noise = "Dark noise"
+
+[setting]
+adaptive_strength = "Adaptive strength"
+only_adaptive = "Only in Adaptive mode"
+conversation = "Conversation awareness"
+conversation_hint = "Lowers the sound when you speak"
+personalized_volume = "Personalized volume"
+personalized_volume_hint = "Adjusts the volume to your surroundings"
+background = "Play background sounds"
+background_hint = "Played by the PC, with or without the AirPods"
+background_volume = "Volume"
+stem_cycle = "Press and hold"
+stem_cycle_hint = "Goes through these modes; pick at least two. To use Off, allow it in Settings."
+press_speed = "Press speed"
+hold_duration = "Press and hold duration"
+volume_swipe = "Swipe to adjust the volume"
+swipe_interval = "Wait between swipes"
+mic = "Microphone used"
+auto_pause = "Pause when taken out of the ear"
+auto_pause_hint = "And resume when it is back"
+call_mode = "Call mode (earbuds' microphone)"
+call_mode_hint = "Off: calls keep stereo sound, but the AirPods' microphone stops working on this PC; use another microphone."
+one_bud_anc = "ANC with one earbud"
+allow_off = "Allow the Off mode"
+sleep_pause = "Pause when falling asleep"
+auto_connect = "Connect automatically"
+case_sounds = "Case charging sounds"
+tone_volume = "Tone volume"
+autostart = "Start with Windows"
+auto_update = "Update by itself"
+auto_update_hint = "Installs new versions without asking"
+
+[option]
+default = "Default"
+slower = "Slower"
+slowest = "Slowest"
+shorter = "Shorter"
+shortest = "Shortest"
+longer = "Longer"
+longest = "Longest"
+auto = "Automatic"
+left = "Left"
+right = "Right"
+
+[info]
+model = "Model"
+serial = "Serial number"
+firmware = "Firmware"
+
+[error]
+no_font = "No system font found"
+window = "Could not create the window"
+event_loop = "The event loop failed"
+snapshot = "Could not save the PNG"

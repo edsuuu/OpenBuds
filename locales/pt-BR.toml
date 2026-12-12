@@ -1,0 +1,126 @@
+# Português do Brasil. Mesmas chaves do en.toml; o que faltar aqui sai em inglês.
+
+[app]
+open = "Abrir"
+quit = "Sair"
+version = "Versão"
+install = "Instalar no computador"
+installing = "Instalando…"
+install_failed = "Não deu para instalar · tentar de novo"
+check = "Procurar atualização"
+checking = "Procurando…"
+up_to_date = "Esta é a versão mais recente"
+install_update = "Atualizar para a {version}"
+available = "Versão {version} disponível"
+installing_update = "Atualizando para a {version}…"
+update_failed = "Não deu para atualizar · tentar de novo"
+disclaimer = "App independente de código aberto (MIT), sem vínculo com a Apple"
+
+[device]
+connected = "Conectado"
+disconnected = "Desconectado"
+connect = "Conectar no PC"
+disconnect = "Desconectar do PC"
+connecting = "Conectando…"
+disconnecting = "Desconectando…"
+
+[searching]
+title = "Procurando os AirPods Pro 3…"
+hint = "Pareie nas configurações de Bluetooth do sistema"
+
+[battery]
+left = "Esquerdo"
+right = "Direito"
+case = "Estojo"
+
+[tab]
+sound = "Som"
+controls = "Controles"
+settings = "Ajustes"
+
+# por que os controles do fone estão desabilitados
+[channel]
+not_connected = "Conecte os AirPods neste PC para mudar estes ajustes."
+connecting = "Lendo os ajustes dos AirPods…"
+no_bridge = "O Windows não deixa apps comuns mudarem estes ajustes, e falta a ponte de controle (WPods)."
+busy = "Outro app está controlando os AirPods. Feche-o para mudar estes ajustes."
+failed = "Os AirPods não responderam. O app tenta de novo sozinho."
+
+[section]
+noise = "Controle de ruído"
+background = "Sons de fundo"
+stem = "Haste"
+swipe = "Volume na haste"
+mic = "Microfone"
+computer = "Neste computador"
+buds = "Fones"
+about = "Sobre os fones"
+app = "Aplicativo"
+
+[noise]
+off = "Desligado"
+transparency = "Ambiente"
+adaptive = "Adaptável"
+anc = "Cancelamento"
+
+[background]
+rain = "Chuva"
+ocean = "Oceano"
+stream = "Riacho"
+balanced_noise = "Ruído equilibrado"
+bright_noise = "Ruído agudo"
+dark_noise = "Ruído grave"
+
+[setting]
+adaptive_strength = "Áudio Adaptável"
+only_adaptive = "Só no modo Adaptável"
+conversation = "Percepção de conversa"
+conversation_hint = "Abaixa o som quando você fala"
+personalized_volume = "Volume personalizado"
+personalized_volume_hint = "Ajusta o volume ao ambiente"
+background = "Tocar sons de fundo"
+background_hint = "Tocados pelo PC, com ou sem os AirPods"
+background_volume = "Volume"
+stem_cycle = "Apertar e segurar"
+stem_cycle_hint = "Passa por estes modos; escolha pelo menos dois. Para usar o Desligado, permita-o em Ajustes."
+press_speed = "Velocidade dos apertos"
+hold_duration = "Duração do aperto longo"
+volume_swipe = "Deslizar para ajustar o volume"
+swipe_interval = "Espera entre os deslizes"
+mic = "Microfone usado"
+auto_pause = "Pausar ao tirar do ouvido"
+auto_pause_hint = "E continuar quando o fone voltar"
+call_mode = "Modo de chamada (microfone do fone)"
+call_mode_hint = "Desligado: o som continua estéreo nas chamadas, mas o microfone dos AirPods deixa de funcionar neste PC; use outro microfone."
+one_bud_anc = "Cancelamento com um fone só"
+allow_off = "Permitir o modo Desligado"
+sleep_pause = "Pausar ao adormecer"
+auto_connect = "Conectar automaticamente"
+case_sounds = "Sons do estojo ao carregar"
+tone_volume = "Volume dos tons"
+autostart = "Iniciar com o Windows"
+auto_update = "Atualizar sozinho"
+auto_update_hint = "Instala as versões novas sem perguntar"
+
+[option]
+default = "Padrão"
+slower = "Lenta"
+slowest = "Mais lenta"
+shorter = "Curta"
+shortest = "Mais curta"
+longer = "Mais longa"
+longest = "Muito longa"
+auto = "Automático"
+left = "Esquerdo"
+right = "Direito"
+
+[info]
+model = "Modelo"
+serial = "Número de série"
+firmware = "Firmware"
+
+[error]
+no_font = "Nenhuma fonte do sistema encontrada"
+window = "Não deu para criar a janela"
+event_loop = "O laço de eventos falhou"
+snapshot = "Não deu para salvar o PNG"

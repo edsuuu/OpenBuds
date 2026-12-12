@@ -1,0 +1,36 @@
+# A tag v<version of Cargo.toml> publishes OpenBuds.exe and its SHA-256 as a GitHub release.
+# The app's auto update downloads these two names: keep them.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag must match Cargo.toml, or the app would update forever
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ($env:GITHUB_REF_NAME -ne "v$version") { throw "tag $env:GITHUB_REF_NAME, Cargo.toml $version" }
+      - run: rustup update stable --no-self-update && rustup default stable
+      # --all-targets: the module tests live in examples/
+      - run: cargo test --locked --all-targets
+      - run: cargo build --locked --release
+      - name: OpenBuds.exe and OpenBuds.exe.sha256
+        run: |
+          Copy-Item target/release/openbuds.exe OpenBuds.exe
+          $hash = (Get-FileHash OpenBuds.exe -Algorithm SHA256).Hash.ToLower()
+          Set-Content OpenBuds.exe.sha256 "$hash  OpenBuds.exe"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME OpenBuds.exe OpenBuds.exe.sha256 --title $env:GITHUB_REF_NAME --generate-notes
