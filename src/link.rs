@@ -8,7 +8,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinHandle;
 
 use crate::aap;
-use crate::alerts::{CaseWatch, Connection, Levels, LowBattery};
+use crate::alerts::{CaseWatch, Connection, Invited, Levels, LowBattery};
 use crate::background::Player;
 use crate::device::{
     AapEvent, BRIDGE_PIPE, Background, Broadcast, Cell, Channel, Command, Control, DeviceState, Event, News, Reason, Toggle, debug,
@@ -16,7 +16,7 @@ use crate::device::{
 use crate::system::call_mode::{self, Error};
 use crate::system::media::{self, Action, AutoPause};
 use crate::system::prefs::{self, Prefs};
-use crate::system::{audio, ble, paired};
+use crate::system::{self, audio, ble, paired};
 
 pub struct Link(UnboundedSender<Command>);
 
@@ -63,6 +63,8 @@ async fn run(mut commands: UnboundedReceiver<Command>, emit: &(dyn Fn(News) + Se
         media: media_worker(),
         was_active: false,
         connection: Connection::default(),
+        invited: Invited::default(),
+        leaving: None,
         case_watch: CaseWatch::default(),
         levels: Levels::default(),
         low_battery: LowBattery::default(),
@@ -128,6 +130,9 @@ struct Hub {
     media: Sender<Action>,
     was_active: bool,
     connection: Connection,
+    invited: Invited,
+    /// When they were told to disconnect; until they do, no new session may hold them.
+    leaving: Option<Instant>,
     case_watch: CaseWatch,
     levels: Levels,
     low_battery: LowBattery,
@@ -176,6 +181,11 @@ impl Hub {
         let address = self.state.address;
         let was_connected = self.state.connected;
         let connection = self.connection.see(&e);
+        let just_logged_on = || system::logged_on_for().is_some_and(|s| s < 180);
+        let intruded = self.invited.intruded(&e, just_logged_on, Instant::now());
+        if let Event::Connected(false) = e {
+            self.leaving = None;
+        }
         let mut changed = self.state.apply(e);
         changed |= self.recall_case();
 
@@ -186,12 +196,17 @@ impl Hub {
             changed = true;
         }
 
+        if intruded && !self.state.options.is(Toggle::ConnectAlone) {
+            debug("link", "connected by itself: sent back");
+            self.disconnect();
+        }
         if (!self.state.connected || self.state.address != address)
             && let Some((_, task)) = self.session.take()
         {
             task.abort();
         }
-        if let (true, None, Some(address)) = (self.state.connected, &self.session, self.state.address) {
+        let leaving = self.leaving.is_some_and(|t| t.elapsed() < Duration::from_secs(10));
+        if let (true, false, None, Some(address)) = (self.state.connected, leaving, &self.session, self.state.address) {
             let (tx, rx) = unbounded_channel();
             self.session = Some((tx, tokio::spawn(sessions(address, rx, self.events.clone()))));
         }
@@ -221,14 +236,34 @@ impl Hub {
         changed
     }
 
+    fn disconnect(&mut self) {
+        let Some(address) = self.state.address else { return };
+        if let Some((_, task)) = self.session.take() {
+            task.abort();
+        }
+        self.leaving = Some(Instant::now());
+        thread::spawn(move || {
+            debug("link", format!("audio off: {:?}", audio::set_connected(address, false)));
+            thread::sleep(Duration::from_millis(700));
+            debug("link", format!("link off: {:?}", audio::cut_link(address)));
+        });
+    }
+
     /// Carries out a command; the event it returns is its effect on the state.
     fn command(&mut self, c: Command) -> Option<Event> {
         debug("link", format!("{c:?}"));
         match c {
-            Command::Connect | Command::Disconnect => {
+            Command::Disconnect => {
+                self.invited.click(false, Instant::now());
+                self.disconnect();
+                None
+            }
+            Command::Connect => {
                 let address = self.state.address?;
+                self.invited.click(true, Instant::now());
+                self.leaving = None;
                 thread::spawn(move || {
-                    if let Err(e) = audio::set_connected(address, c == Command::Connect) {
+                    if let Err(e) = audio::set_connected(address, true) {
                         debug("link", format!("{c:?}: {e}"));
                     }
                 });

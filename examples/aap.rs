@@ -135,11 +135,12 @@ mod tests {
 
         let fake = async {
             accept(&mut srv, 0).await;
-            let t = Instant::now();
             assert_eq!(read(&mut srv).await, HANDSHAKE);
+            let t = Instant::now();
+            srv.write_all(&[0, 1, 0, 4, 0]).await.unwrap();
             assert_eq!(read(&mut srv).await, FEATURES);
             assert_eq!(read(&mut srv).await, NOTIFICATIONS);
-            assert!(t.elapsed() >= Duration::from_millis(280), "packets must be spaced out");
+            assert!((100..2500).contains(&t.elapsed().as_millis()), "soon after the first answer");
             assert_eq!(read(&mut srv).await, packet::control(Control::AdaptiveStrength, 30));
             let mut msg = vec![0];
             msg.extend_from_slice(&FIXTURE);
@@ -156,6 +157,30 @@ mod tests {
         assert!(matches!(ev[2], Event::Aap(AapEvent::Battery(_))));
         assert_eq!(ev[3], Event::Aap(AapEvent::Control(Control::Mode, 3)));
         assert_eq!(ev.len(), 4);
+    }
+
+    #[tokio::test]
+    async fn asks_again_until_the_settings_come() {
+        let name = pipe_name("again");
+        let mut srv = server(&name);
+        let (_events, emit) = collector();
+        let (_tx, mut rx) = unbounded_channel();
+        let fake = async {
+            accept(&mut srv, 0).await;
+            read(&mut srv).await;
+            let mut battery = vec![0];
+            battery.extend_from_slice(&FIXTURE);
+            srv.write_all(&battery).await.unwrap();
+            for _ in 0..2 {
+                assert_eq!(read(&mut srv).await, FEATURES);
+                assert_eq!(read(&mut srv).await, NOTIFICATIONS);
+            }
+            srv.write_all(&[0, 4, 0, 4, 0, 9, 0, 0x0D, 3, 0, 0, 0]).await.unwrap();
+            let mut buf = [0; 64];
+            assert!(timeout(Duration::from_secs(4), srv.read(&mut buf)).await.is_err(), "answered: no more asking");
+            srv.write_all(&[1, 0, 0, 0, 0]).await.unwrap();
+        };
+        tokio::join!(run(&name, &mut rx, &emit), fake);
     }
 
     #[tokio::test]

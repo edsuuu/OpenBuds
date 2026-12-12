@@ -278,6 +278,8 @@ impl Default for Background {
 /// The on/off options of the app itself.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Toggle {
+    /// Let Windows connect the earbuds by itself; off = only a click connects them.
+    ConnectAlone,
     /// Pause media when an earbud leaves the ear, resume when it is back.
     AutoPause,
     /// Pause media when the earbuds disconnect from this PC.
@@ -292,12 +294,20 @@ pub enum Toggle {
 }
 
 impl Toggle {
-    pub const ALL: [Toggle; 6] =
-        [Toggle::AutoPause, Toggle::PauseOnDisconnect, Toggle::ConnectVolume, Toggle::CaseCard, Toggle::LowBattery, Toggle::Hotkey];
+    pub const ALL: [Toggle; 7] = [
+        Toggle::ConnectAlone,
+        Toggle::AutoPause,
+        Toggle::PauseOnDisconnect,
+        Toggle::ConnectVolume,
+        Toggle::CaseCard,
+        Toggle::LowBattery,
+        Toggle::Hotkey,
+    ];
 
     /// Label key suffix: `setting.<key>`; also its name in the prefs.
     pub fn key(self) -> &'static str {
         match self {
+            Toggle::ConnectAlone => "connect_alone",
             Toggle::AutoPause => "auto_pause",
             Toggle::PauseOnDisconnect => "pause_on_disconnect",
             Toggle::ConnectVolume => "set_volume",
@@ -311,7 +321,7 @@ impl Toggle {
 /// The local options, saved to disk.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Options {
-    on: [bool; 6],
+    on: [bool; 7],
     /// 0-100.
     pub connect_volume: u8,
 }

@@ -84,6 +84,51 @@ impl LowBattery {
     }
 }
 
+/// Tells the connections nobody asked for: Windows and the earbuds also connect by themselves.
+#[derive(Default)]
+pub struct Invited {
+    clicked: Option<Instant>,
+    /// Whether the earbuds were connected, and whether that was wanted.
+    connected: Option<bool>,
+    wanted: bool,
+    lost: Option<Instant>,
+}
+
+impl Invited {
+    /// How long a connection may take after the click.
+    const CLICK: Duration = Duration::from_secs(30);
+    /// A wanted connection that drops may come back by itself within this time.
+    const DROP: Duration = Duration::from_secs(20);
+
+    pub fn click(&mut self, connect: bool, now: Instant) {
+        self.clicked = connect.then_some(now);
+        self.wanted = connect;
+        self.lost = None;
+    }
+
+    /// `true` when the earbuds just connected and nobody asked. `just_logged_on` decides about
+    /// those already connected when the app starts: later on they are in use.
+    pub fn intruded(&mut self, e: &Event, just_logged_on: impl Fn() -> bool, now: Instant) -> bool {
+        let Event::Connected(on) = e else {
+            if let Event::Paired(_) = e {
+                self.connected = None;
+            }
+            return false;
+        };
+        let was = self.connected.replace(*on);
+        if was == Some(*on) {
+            return false;
+        }
+        if !on {
+            self.lost = (was.is_some() && self.wanted).then_some(now);
+            return false;
+        }
+        let recent = |t: Option<Instant>, limit| t.is_some_and(|t| now.duration_since(t) < limit);
+        self.wanted = recent(self.clicked, Self::CLICK) || recent(self.lost, Self::DROP) || (was.is_none() && !just_logged_on());
+        !self.wanted
+    }
+}
+
 /// Tells a real connection or disconnection from the state the watcher reports when it starts.
 #[derive(Default)]
 pub struct Connection(Option<bool>);
@@ -174,6 +219,26 @@ mod tests {
         assert_eq!(w.see(both(cell(20, false), None)), Some(Battery { left: cell(20, false), ..Default::default() }));
         assert_eq!(w.see(both(cell(100, false), None)), None);
         assert_eq!(w.see(both(cell(15, false), None)), Some(Battery { left: cell(15, false), ..Default::default() }));
+    }
+
+    #[test]
+    fn only_a_click_connects() {
+        let t = Instant::now();
+        let after = |s| t + Duration::from_secs(s);
+        let (on, off) = (Event::Connected(true), Event::Connected(false));
+        let see = |i: &mut Invited, e: &Event, s| i.intruded(e, || false, after(s));
+
+        assert!(Invited::default().intruded(&on, || true, t), "connected by Windows at logon");
+        let mut i = Invited::default();
+        assert!(!see(&mut i, &on, 0), "already in use when the app starts");
+        assert!(!see(&mut i, &off, 10) && !see(&mut i, &on, 20), "a short drop");
+        assert!(!see(&mut i, &off, 30) && see(&mut i, &on, 60), "came back by itself much later");
+        assert!(!see(&mut i, &off, 61) && see(&mut i, &on, 62), "insists");
+        assert!(!see(&mut i, &off, 63));
+        i.click(true, after(70));
+        assert!(!see(&mut i, &on, 80));
+        i.click(false, after(90));
+        assert!(!see(&mut i, &off, 91) && see(&mut i, &on, 92), "back right after the click on Disconnect");
     }
 
     #[test]

@@ -218,6 +218,7 @@ impl Ui {
         let options = state.options;
         let option = |t: Toggle| Row::Switch { action: Action::Option(t), key: t.key(), on: options.is(t), live: true };
         let mut local = vec![
+            option(Toggle::ConnectAlone),
             option(Toggle::AutoPause),
             option(Toggle::PauseOnDisconnect),
             option(Toggle::ConnectVolume),

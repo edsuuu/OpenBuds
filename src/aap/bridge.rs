@@ -4,9 +4,10 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient, PipeMode};
 use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::time::Instant;
 
 use super::packet::{self, FEATURES, HANDSHAKE, NOTIFICATIONS};
-use crate::device::{debug, hex, Channel, Control, Event, NoiseMode, Reason, ON};
+use crate::device::{debug, hex, AapEvent, Channel, Control, Event, NoiseMode, Reason, ON};
 
 /// Opens the pipe, runs the handshake and relays packets and commands until the session ends.
 /// Returns why it ended; the caller emits `Channel::Unavailable`.
@@ -39,22 +40,35 @@ pub async fn session(
     }
     emit(Event::Channel(Channel::Open));
 
-    for (i, p) in [HANDSHAKE, FEATURES, NOTIFICATIONS].into_iter().enumerate() {
-        if i > 0 {
-            tokio::time::sleep(Duration::from_millis(150)).await;
-        }
-        if send(&mut client, p).await.is_err() {
-            return Reason::Failed(0);
-        }
+    if send(&mut client, HANDSHAKE).await.is_err() {
+        return Reason::Failed(0);
     }
+    // just after connecting the earbuds take a while to answer, and ignore what is asked before
+    let mut ask = Instant::now() + Duration::from_secs(3);
+    let mut asked = 0;
+    let mut told = false;
 
     loop {
         tokio::select! {
+            _ = tokio::time::sleep_until(ask), if asked == 0 || (asked < 5 && !told) => {
+                for p in [FEATURES, NOTIFICATIONS] {
+                    if send(&mut client, p).await.is_err() {
+                        return Reason::Failed(0);
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                asked += 1;
+                ask = Instant::now() + Duration::from_secs(3);
+            }
             r = client.read(&mut buf) => match r {
                 Ok(n) if n > 0 => match buf[0] {
                     0x00 => {
                         debug("aap", format!("<- {}", hex(&buf[1..n])));
+                        if asked == 0 {
+                            ask = ask.min(Instant::now() + Duration::from_millis(100));
+                        }
                         for ev in packet::parse(&buf[1..n]) {
+                            told |= matches!(ev, AapEvent::Control(..));
                             emit(Event::Aap(ev));
                         }
                     }
@@ -66,7 +80,7 @@ pub async fn session(
                 },
                 _ => return Reason::Failed(0),
             },
-            c = commands.recv() => {
+            c = commands.recv(), if asked > 0 => {
                 let Some((control, value)) = c else { return Reason::Failed(0) };
                 // the earbuds only accept Off once it is allowed
                 if control == Control::Mode && value == NoiseMode::Off.value()

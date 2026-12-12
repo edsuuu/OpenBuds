@@ -114,3 +114,21 @@ fn request(filter: &str, id: u32) -> Result<()> {
         ks.KsProperty(&property, size_of::<KSIDENTIFIER>() as u32, std::ptr::null_mut(), 0, &mut returned)
     }
 }
+
+/// Cuts the whole Bluetooth link: the control channel alone would keep the earbuds on this PC.
+pub fn cut_link(address: u64) -> std::result::Result<(), String> {
+    use windows::Win32::Devices::Bluetooth::{BLUETOOTH_FIND_RADIO_PARAMS, BluetoothFindFirstRadio, BluetoothFindRadioClose};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::IO::DeviceIoControl;
+    const IOCTL_BTH_DISCONNECT_DEVICE: u32 = 0x41000C;
+    unsafe {
+        let params = BLUETOOTH_FIND_RADIO_PARAMS { dwSize: size_of::<BLUETOOTH_FIND_RADIO_PARAMS>() as u32 };
+        let mut radio = HANDLE::default();
+        let found = BluetoothFindFirstRadio(&params, &mut radio).map_err(|e| e.to_string())?;
+        let _ = BluetoothFindRadioClose(found);
+        let input = (&raw const address).cast();
+        let result = DeviceIoControl(radio, IOCTL_BTH_DISCONNECT_DEVICE, Some(input), 8, None, 0, None, None);
+        let _ = CloseHandle(radio);
+        result.map_err(|e| e.to_string())
+    }
+}

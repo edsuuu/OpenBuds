@@ -25,6 +25,12 @@ que abre esse canal; o OpenBuds só conversa com ele. Sem ele, esses ajustes apa
 **Modo de chamada:** desligado, o som continua estéreo nas chamadas, mas o microfone dos AirPods
 deixa de funcionar neste PC. O Windows pode pedir permissão de administrador só para essa mudança.
 
+**Conectar sozinho a este PC** (em Ajustes) vem desligado: se o Windows ou o fone se conectarem sem um clique em
+Conectar no OpenBuds, ele desfaz a conexão. Ligado, o app não interfere.
+
+Com o WPods instalado, deixe o programa dele fechado e fora da inicialização: o fone aceita um app de cada vez, e o
+OpenBuds só precisa do serviço.
+
 ## Usar
 
 Baixe o `OpenBuds.exe` em [Releases](https://github.com/edsuuu/OpenBuds/releases/latest) e abra. O app
